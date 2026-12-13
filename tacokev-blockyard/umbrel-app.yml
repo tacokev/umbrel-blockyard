@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.0.4"
+version: "1.0.5"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -22,8 +22,8 @@ description: >-
   servers.
 
 
-  Servers use the standard Minecraft ports: TCP 25565 for Java and UDP 19132
-  for Bedrock and crossplay. Extra servers get the next free port. You can
+  Servers use the standard Minecraft ports: TCP 25565 for Java, TCP 19132 for
+  Bedrock (plus UDP 19200-19209 for gameplay), and UDP 19132 for crossplay. Extra servers get the next free port. You can
   change each server's port in its settings. Don't run Blockyard alongside
   another Minecraft app that uses the same ports, such as Crafty Controller. On ARM devices such as the Raspberry Pi,
   the official Bedrock server runs through an emulator, so a Java server with
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Servers now use the standard Minecraft ports (25565 for Java, 19132 for Bedrock), and existing servers are moved to them automatically. Also fixes Bedrock and crossplay players being unable to join. Restart your servers after updating."
+releaseNotes: "Fixes Bedrock players being unable to join servers running Bedrock 1.26.50 or later, which connect over TCP and a range of UDP ports. Restart your Bedrock servers after updating."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

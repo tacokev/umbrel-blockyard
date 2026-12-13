@@ -22,6 +22,10 @@ const BACKUPS_DIR = path.join(DATA, 'backups');
 const CONFIG = path.join(DATA, 'config.json');
 const PREFIX = 'blockyard-';
 const JAVA_BASE_PORT = 25565, BEDROCK_BASE_PORT = 19132;
+// Bedrock 1.26.50+ (NetherNet) handshakes on TCP SERVER_PORT, then moves each
+// player to a UDP port from SERVER_UDP_PORTS. Ports are reused once the range
+// is used up, so the range doesn't need one port per player.
+const BEDROCK_UDP_BASE = 19200, BEDROCK_UDP_COUNT = 10;
 const IMAGES = { java: 'itzg/minecraft-server', bedrock: 'itzg/minecraft-bedrock-server' };
 const JAVA_TYPES = ['PAPER', 'VANILLA', 'FABRIC', 'PURPUR', 'FORGE'];
 const CROSSPLAY_TYPES = ['PAPER', 'PURPUR', 'FABRIC'];
@@ -162,10 +166,26 @@ function usedPorts(exceptId) {
   const tcp = new Set(), udp = new Set();
   for (const s of store.servers) {
     if (s.id === exceptId) continue;
-    if (s.edition === 'java') tcp.add(s.port); else udp.add(s.port);
+    if (s.edition === 'java') tcp.add(s.port); else { tcp.add(s.port); udp.add(s.port); }
     if (s.bedrockPort) udp.add(s.bedrockPort);
+    if (s.udpPorts) for (let p = s.udpPorts.start; p < s.udpPorts.start + s.udpPorts.count; p++) udp.add(p);
   }
   return { tcp, udp };
+}
+function allocUdpRange(exceptId) {
+  const { udp } = usedPorts(exceptId);
+  let start = BEDROCK_UDP_BASE;
+  for (;;) {
+    let free = true;
+    for (let p = start; p < start + BEDROCK_UDP_COUNT; p++) if (udp.has(p)) { free = false; start = p + 1; break; }
+    if (free) return { start, count: BEDROCK_UDP_COUNT };
+  }
+}
+// Bedrock servers made before 1.0.5 have no UDP gameplay range yet.
+function ensureUdpRanges() {
+  let changed = false;
+  for (const s of store.servers) if (s.edition === 'bedrock' && !s.udpPorts) { s.udpPorts = allocUdpRange(s.id); changed = true; }
+  return changed;
 }
 function nextPort(set, base) { let p = base; while (set.has(p)) p++; return p; }
 function validPort(p) { return Number.isInteger(p) && p >= 1024 && p <= 65535; }
@@ -231,11 +251,20 @@ function buildSpec(s) {
       ONLINE_MODE: st.onlineMode, VIEW_DISTANCE: st.viewDistance, ALLOW_CHEATS: st.allowCheats,
       ALLOW_LIST: st.whitelist, LEVEL_TYPE: st.levelType === 'flat' ? 'FLAT' : 'DEFAULT', LEVEL_SEED: st.seed || undefined,
     };
-    // Bedrock servers advertise their own port to clients, so the port inside the
-    // container must match the published one or clients try the wrong port.
+    // NetherNet: TCP handshake on SERVER_PORT, gameplay on a UDP range. The
+    // server tells clients which address to use, so it must be given the
+    // Umbrel's LAN address (inside Docker it only knows its container address).
+    // Ports are published 1:1 so the advertised ports are the real ones.
+    const r = s.udpPorts;
+    const range = `${r.start}-${r.start + r.count - 1}`;
     env.SERVER_PORT = s.port;
-    ports[`${s.port}/udp`] = {};
-    bindings[`${s.port}/udp`] = [{ HostPort: String(s.port) }];
+    env.SERVER_UDP_PORTS = hostAddrs.lan ? `${hostAddrs.lan}:${range}:${range}` : range;
+    ports[`${s.port}/tcp`] = {};
+    bindings[`${s.port}/tcp`] = [{ HostPort: String(s.port) }];
+    for (let p = r.start; p < r.start + r.count; p++) {
+      ports[`${p}/udp`] = {};
+      bindings[`${p}/udp`] = [{ HostPort: String(p) }];
+    }
   }
   return {
     Image: imageFor(s),
@@ -319,6 +348,7 @@ function watchGeyserConfig(s) {
 }
 async function startServer(s) {
   await ensureImage(s);
+  if (s.edition === 'bedrock') await hostAddrsReady; // needed for SERVER_UDP_PORTS
   const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;
   if (crossplay) await patchGeyserPort(s).catch(() => {});
   const info = await ensureContainer(s);
@@ -423,6 +453,7 @@ async function hostMem() {
 // The panel runs on a bridge network, so ask a throwaway host-network container
 // for the Umbrel's real LAN and Tailscale addresses (to show players).
 const hostAddrs = { lan: null, tailscale: null };
+let hostAddrsReady = Promise.resolve();
 async function detectHostAddrs() {
   const name = PREFIX + 'netprobe';
   try {
@@ -675,6 +706,7 @@ route('POST', '/api/servers', async (req, res) => {
     settings: cleanSettings(b.settings || {}, defaultSettings(edition)),
     createdAt: new Date().toISOString(),
   };
+  if (edition === 'bedrock') s.udpPorts = allocUdpRange();
   store.servers.push(s);
   await saveStore();
   runBusy(s, 'installing', 'Preparing…', () => startServer(s));
@@ -905,9 +937,10 @@ async function main() {
   await fsp.mkdir(SERVERS_DIR, { recursive: true });
   await fsp.mkdir(BACKUPS_DIR, { recursive: true });
   loadStore();
-  if (migrateLegacyPorts()) await saveStore();
+  const migrated = migrateLegacyPorts();
+  if (ensureUdpRanges() || migrated) await saveStore();
   hostCpu().catch(() => {});
-  detectHostAddrs();
+  hostAddrsReady = detectHostAddrs();
   http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {

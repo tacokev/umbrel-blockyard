@@ -37,8 +37,10 @@ sibling container (`blockyard-<id>`) from
 Server files live in the app's `data/servers/<id>` folder, and backups live in
 `data/backups/<id>`.
 
-Default ports: Java TCP from **25580** and Bedrock/Geyser UDP from **19140**,
-which avoids Crafty Controller's 25565–25575 and 19132.
+Default ports: the standard Minecraft ports, Java TCP **25565** and
+Bedrock/Geyser UDP **19132**. Extra servers get the next free port. Don't run
+Blockyard alongside another Minecraft app that uses the same ports, such as
+Crafty Controller.
 
 > **Before uninstalling:** delete your servers from inside Blockyard. Game
 > server containers are created by the panel, not by umbrelOS, so umbrelOS

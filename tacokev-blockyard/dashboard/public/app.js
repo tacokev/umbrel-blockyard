@@ -521,7 +521,7 @@ function tabSettings() {
       </div></div>
 
       <div class="card settings-section"><div class="card-head"><h3>Network</h3></div><div class="card-pad form-grid">
-        <div class="field"><label>${java ? 'Java port (TCP)' : 'Bedrock port (UDP)'}</label><input class="input" type="number" name="port" min="1024" max="65535" value="${s.port}"><span class="hint">Ports 25565–25575 and 19132 are used by Crafty if you have it installed.</span></div>
+        <div class="field"><label>${java ? 'Java port (TCP)' : 'Bedrock port (UDP)'}</label><input class="input" type="number" name="port" min="1024" max="65535" value="${s.port}"><span class="hint">${java ? 'Java players connect on 25565 unless you change it.' : 'Bedrock players connect on 19132 unless you change it.'} If another app on your Umbrel uses this port, pick a different one.</span></div>
         ${java ? `<div class="field"><label>Crossplay Bedrock port (UDP)</label><input class="input" type="number" name="bedrockPort" min="1024" max="65535" value="${s.bedrockPort || ''}" placeholder="Picked automatically" ${s.crossplay ? '' : 'disabled'}></div>
         <div class="field full">${toggle('crossplay', s.crossplay, 'Bedrock crossplay (Geyser + Floodgate)', CROSSPLAY.includes(s.type) ? 'Let phone, console and Windows players join this Java server, without a Java account.' : 'Available with Paper, Purpur or Fabric.')}</div>` : ''}
       </div></div>

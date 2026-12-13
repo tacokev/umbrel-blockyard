@@ -21,6 +21,7 @@ const SERVERS_DIR = path.join(DATA, 'servers');
 const BACKUPS_DIR = path.join(DATA, 'backups');
 const CONFIG = path.join(DATA, 'config.json');
 const PREFIX = 'blockyard-';
+const JAVA_BASE_PORT = 25565, BEDROCK_BASE_PORT = 19132;
 const IMAGES = { java: 'itzg/minecraft-server', bedrock: 'itzg/minecraft-bedrock-server' };
 const JAVA_TYPES = ['PAPER', 'VANILLA', 'FABRIC', 'PURPUR', 'FORGE'];
 const CROSSPLAY_TYPES = ['PAPER', 'PURPUR', 'FABRIC'];
@@ -168,6 +169,27 @@ function usedPorts(exceptId) {
 }
 function nextPort(set, base) { let p = base; while (set.has(p)) p++; return p; }
 function validPort(p) { return Number.isInteger(p) && p >= 1024 && p <= 65535; }
+
+// Version 1.0.0 defaulted to 25580+/19140+ to avoid Crafty Controller. Move
+// servers still on those auto-picked ports to the standard Minecraft ports.
+// Each moved server shows "restart to apply" until it is restarted.
+function migrateLegacyPorts() {
+  if (store.portsMigrated) return false;
+  const legacy = (p, base) => p >= base && p < base + 50;
+  const tcp = new Set(), udp = new Set();
+  for (const s of store.servers) { // ports chosen by hand stay as they are
+    if (s.edition === 'java' && !legacy(s.port, 25580)) tcp.add(s.port);
+    if (s.edition === 'bedrock' && !legacy(s.port, 19140)) udp.add(s.port);
+    if (s.bedrockPort && !legacy(s.bedrockPort, 19140)) udp.add(s.bedrockPort);
+  }
+  for (const s of store.servers) {
+    if (s.edition === 'java' && legacy(s.port, 25580)) { s.port = nextPort(tcp, JAVA_BASE_PORT); tcp.add(s.port); }
+    if (s.edition === 'bedrock' && legacy(s.port, 19140)) { s.port = nextPort(udp, BEDROCK_BASE_PORT); udp.add(s.port); }
+    if (s.bedrockPort && legacy(s.bedrockPort, 19140)) { s.bedrockPort = nextPort(udp, BEDROCK_BASE_PORT); udp.add(s.bedrockPort); }
+  }
+  store.portsMigrated = true;
+  return true;
+}
 
 // ---------------------------------------------------------------- container spec
 function javaImageTag(version) {
@@ -647,8 +669,8 @@ route('POST', '/api/servers', async (req, res) => {
   const s = {
     id: `${slug}-${crypto.randomBytes(2).toString('hex')}`,
     name, edition, type, version, memory, crossplay,
-    port: edition === 'java' ? nextPort(used.tcp, 25580) : nextPort(used.udp, 19140),
-    bedrockPort: crossplay ? nextPort(used.udp, 19140) : null,
+    port: edition === 'java' ? nextPort(used.tcp, JAVA_BASE_PORT) : nextPort(used.udp, BEDROCK_BASE_PORT),
+    bedrockPort: crossplay ? nextPort(used.udp, BEDROCK_BASE_PORT) : null,
     autostart: true,
     settings: cleanSettings(b.settings || {}, defaultSettings(edition)),
     createdAt: new Date().toISOString(),
@@ -689,7 +711,7 @@ route('PATCH', '/api/servers/:id', async (req, res, p) => {
       if (used.udp.has(bp)) throw httpErr(400, 'Another Blockyard server already uses that Bedrock port');
       s.bedrockPort = bp;
     }
-    if (!s.bedrockPort) s.bedrockPort = nextPort(used.udp, 19140);
+    if (!s.bedrockPort) s.bedrockPort = nextPort(used.udp, BEDROCK_BASE_PORT);
   } else s.bedrockPort = null;
   if (b.settings) s.settings = cleanSettings(b.settings, s.settings);
   await saveStore();
@@ -883,6 +905,7 @@ async function main() {
   await fsp.mkdir(SERVERS_DIR, { recursive: true });
   await fsp.mkdir(BACKUPS_DIR, { recursive: true });
   loadStore();
+  if (migrateLegacyPorts()) await saveStore();
   hostCpu().catch(() => {});
   detectHostAddrs();
   http.createServer(async (req, res) => {

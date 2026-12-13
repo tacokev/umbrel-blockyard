@@ -438,11 +438,18 @@ function tabPlayers() {
         <input class="input" id="pName" placeholder="${java ? 'Minecraft username' : 'Gamertag'}" style="flex:1;min-width:200px" required>
         <button class="btn" data-cmd="${java ? 'whitelist add' : 'allowlist add'}">Add to ${java ? 'whitelist' : 'allowlist'}</button>
         <button class="btn" data-cmd="op">Make operator</button>
+        <button class="btn" data-inv>View inventory</button>
         ${java ? '<button class="btn btn-danger" data-cmd="ban">Ban</button>' : ''}
       </form>
       <p class="faint" style="margin:10px 0 0;font-size:12px">The server must be running. ${java ? 'Turn on the whitelist in Settings to allow only whitelisted players to join.' : 'Turn on the allowlist in Settings to allow only listed players to join.'}</p>
     </div></div>
     <div class="form-grid" id="lists"></div>`;
+  $('#pForm [data-inv]').addEventListener('click', e => {
+    e.preventDefault();
+    const n = $('#pName').value.trim();
+    if (!/^[\w .-]{1,32}$/.test(n)) return toast('Enter a valid player name', 'err');
+    openInventory(n);
+  });
   $$('#pForm [data-cmd]').forEach(b => b.addEventListener('click', e => {
     e.preventDefault();
     const n = $('#pName').value.trim();
@@ -470,10 +477,12 @@ function renderOnlinePlayers() {
     <li><div class="avatar">${java && !p.startsWith('.') ? `<img src="https://mc-heads.net/avatar/${encodeURIComponent(p)}/34" alt="" onerror="this.remove()">` : ''}${esc(p[0] === '.' ? p[1] : p[0]).toUpperCase()}</div>
       <span class="nm">${esc(p)}</span>
       <div class="player-actions">
+        <button class="btn btn-sm btn-restart" data-inv="${esc(p)}">Inventory</button>
         <button class="btn btn-sm" data-a="op" data-n="${esc(p)}">Op</button>
         <button class="btn btn-sm" data-a="kick" data-n="${esc(p)}">Kick</button>
         ${java ? `<button class="btn btn-sm btn-danger" data-a="ban" data-n="${esc(p)}">Ban</button>` : ''}
       </div></li>`).join('') : `<li class="muted">${s.running ? 'Nobody is online right now.' : 'The server is offline.'}</li>`;
+  $$('[data-inv]', el).forEach(b => b.addEventListener('click', () => openInventory(b.dataset.inv)));
   $$('[data-a]', el).forEach(b => b.addEventListener('click', async () => {
     const n = b.dataset.n;
     if ((b.dataset.a === 'ban' || b.dataset.a === 'kick') && !await confirmDialog(`${b.dataset.a === 'ban' ? 'Ban' : 'Kick'} ${n}?`, b.dataset.a === 'ban' ? 'They won\'t be able to rejoin until you pardon them.' : 'They can rejoin right away.', { danger: true, ok: b.dataset.a === 'ban' ? 'Ban' : 'Kick' })) return;
@@ -496,9 +505,107 @@ async function loadLists() {
   el.innerHTML = defs.map(([title, , rm], i) => {
     const names = (Array.isArray(lists[i]) ? lists[i] : []).map(x => x && x.name).filter(Boolean);
     return `<div class="card"><div class="card-head"><h3>${title}</h3><span class="muted">${names.length}</span></div>
-      <ul class="player-list">${names.length ? names.map(n => `<li><span class="nm">${esc(n)}</span><button class="btn btn-sm btn-ghost" data-rm="${esc(rm)}" data-n="${esc(n)}">Remove</button></li>`).join('') : '<li class="faint">Empty</li>'}</ul></div>`;
+      <ul class="player-list">${names.length ? names.map(n => `<li><span class="nm">${esc(n)}</span>${java ? `<button class="btn btn-sm btn-ghost" data-inv="${esc(n)}">Inventory</button>` : ''}<button class="btn btn-sm btn-ghost" data-rm="${esc(rm)}" data-n="${esc(n)}">Remove</button></li>`).join('') : '<li class="faint">Empty</li>'}</ul></div>`;
   }).join('');
+  $$('[data-inv]', el).forEach(b => b.addEventListener('click', () => openInventory(b.dataset.inv)));
   $$('[data-rm]', el).forEach(b => b.addEventListener('click', () => runCmd(`${b.dataset.rm} ${b.dataset.n.includes(' ') ? `"${b.dataset.n}"` : b.dataset.n}`).then(() => setTimeout(loadLists, 800))));
+}
+
+// ---------------------------------------------------------------- inventory viewer
+const prettyId = id => String(id || '').replace(/^minecraft:/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
+const MATERIAL_COLORS = [
+  [/netherite/, '#4a3f45'], [/diamond/, '#2fb5c4'], [/emerald/, '#2fa85a'], [/gold|golden/, '#d9a520'],
+  [/iron|chain/, '#9aa3ad'], [/copper/, '#c56a3e'], [/redstone|red_|tnt|apple/, '#c43b3b'], [/lapis|blue_/, '#3b5fc4'],
+  [/amethyst|purple|ender|chorus|shulker/, '#8a5cc4'], [/oak|spruce|birch|jungle|acacia|mangrove|cherry|wood|log|plank|stick|bow|crafting|chest|barrel/, '#8a6239'],
+  [/stone|cobble|deepslate|andesite|diorite|granite|furnace/, '#7b8088'], [/dirt|mud|clay|brick|terracotta/, '#8b5a3c'],
+  [/sand|bread|wheat|hay|bone|string|paper|book/, '#cdbb83'], [/coal|obsidian|black_|ink/, '#2e2f35'],
+  [/leather|beef|pork|mutton|chicken|rabbit|cod|salmon/, '#a5643f'], [/glass|ice|snow|quartz|white_|feather/, '#c9dbe3'],
+  [/grass|leaves|sapling|vine|kelp|moss|cactus|green_|lime_|slime|melon/, '#4f9a3a'], [/torch|lava|blaze|fire|magma|orange_/, '#e07a26'],
+];
+const itemColor = id => { const k = String(id).replace(/^minecraft:/, ''); const hit = MATERIAL_COLORS.find(([re]) => re.test(k)); return hit ? hit[1] : '#56607a'; };
+const initials = id => prettyId(id).split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('');
+
+function slotHtml(it, label) {
+  if (!it) return `<div class="inv-slot empty">${label ? `<span class="inv-ph">${label}</span>` : ''}</div>`;
+  const ench = it.enchantments && it.enchantments.length;
+  const tip = [
+    `<b>${esc(it.name || prettyId(it.id))}</b>`,
+    it.name ? `<span class="faint">${esc(prettyId(it.id))}</span>` : '',
+    ...(it.enchantments || []).map(e => `<span class="inv-ench">${esc(prettyId(e.id))} ${ROMAN[e.level] || e.level}</span>`),
+    it.maxDamage ? `<span class="muted">Durability ${it.maxDamage - (it.damage || 0)} / ${it.maxDamage}</span>` : (it.damage ? `<span class="muted">Damage taken: ${it.damage}</span>` : ''),
+    `<span class="faint mono">${esc(it.id)}</span>`,
+  ].filter(Boolean).join('<br>');
+  const dur = it.maxDamage && it.damage ? Math.max(0, 1 - it.damage / it.maxDamage) : null;
+  return `<div class="inv-slot${ench ? ' ench' : ''}" tabindex="0" data-tip="${esc(tip)}">
+    <span class="inv-tile" style="--c:${itemColor(it.id)}">${esc(initials(it.id))}</span>
+    ${it.count > 1 ? `<span class="inv-count">${it.count}</span>` : ''}
+    ${dur != null ? `<span class="inv-dur"><i style="width:${(dur * 100).toFixed(0)}%;background:${dur > .5 ? 'var(--accent)' : dur > .2 ? 'var(--warn)' : 'var(--danger)'}"></i></span>` : ''}
+  </div>`;
+}
+function gridHtml(items, from, to) {
+  const bySlot = {};
+  for (const it of items || []) bySlot[it.slot] = it;
+  let html = '';
+  for (let i = from; i < to; i++) html += slotHtml(bySlot[i]);
+  return html;
+}
+async function openInventory(name) {
+  const s = server(S.route.id);
+  const m = modal(`<div class="modal-head"><h2>${esc(name)}</h2><button class="icon-btn" data-close>${ICON.x}</button></div>
+    <div class="modal-body" id="invBody"><div class="muted" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span> ${s.edition === 'bedrock' ? 'Asking the server…' : 'Reading player data…'}</div></div>`, { wide: true });
+  const body = $('#invBody', m.el);
+  let inv;
+  try { inv = await api('GET', `servers/${s.id}/players/${encodeURIComponent(name)}/inventory`); } catch (e) {
+    body.innerHTML = `<div class="notice ${/Restart/.test(e.message) ? 'warn' : 'err'}" style="margin:0"><span class="grow">${esc(e.message)}</span></div>`;
+    return;
+  }
+  const st = inv.stats || {};
+  const dim = st.dimension ? prettyId(st.dimension) : null;
+  const chips = [
+    st.health != null ? `<span class="inv-chip">❤ ${Math.round(st.health * 10) / 10} / ${st.maxHealth || 20}</span>` : '',
+    st.food != null ? `<span class="inv-chip">🍗 ${st.food} / 20</span>` : '',
+    st.xpLevel != null ? `<span class="inv-chip">✦ Level ${st.xpLevel}</span>` : '',
+    st.gamemode ? `<span class="inv-chip">${esc(prettyId(st.gamemode))}</span>` : '',
+    dim ? `<span class="inv-chip">${esc(dim)}${st.pos ? ` · ${st.pos.join(', ')}` : ''}</span>` : '',
+  ].join('');
+  const a = inv.armor || {};
+  $('.modal-head h2', m.el).innerHTML = `${esc(inv.name || name)} <span class="badge ${inv.live ? 'badge-x' : 'badge-soft'}" style="margin-left:8px;vertical-align:3px">${inv.live ? 'Live' : `Saved ${fmtDate(inv.savedAt)}`}</span>`;
+  body.innerHTML = `
+    <div class="inv-chips">${chips}</div>
+    <div class="inv-layout">
+      <div class="inv-armor">
+        ${slotHtml(a.head, 'Head')}${slotHtml(a.chest, 'Chest')}${slotHtml(a.legs, 'Legs')}${slotHtml(a.feet, 'Feet')}
+        <div class="inv-gap"></div>${slotHtml(a.offhand, 'Off')}
+      </div>
+      <div class="inv-main">
+        <div class="inv-label">Inventory</div>
+        <div class="inv-grid">${gridHtml(inv.inventory, 9, 36)}</div>
+        <div class="inv-label" style="margin-top:12px">Hotbar</div>
+        <div class="inv-grid">${gridHtml(inv.inventory, 0, 9)}</div>
+        ${inv.ender ? `<div class="inv-label" style="margin-top:18px">Ender chest</div><div class="inv-grid">${gridHtml(inv.ender, 0, 27)}</div>` : ''}
+      </div>
+    </div>
+    <div class="inv-tip" id="invTip"></div>
+    <div class="modal-foot" style="margin:20px -24px -24px">
+      <span class="faint" style="font-size:12px">${inv.edition === 'bedrock' ? 'Bedrock doesn\'t let servers read ender chests.' : inv.live ? 'Saved just now from the running server.' : 'From the last time this player\'s data was saved.'}</span>
+      <button class="btn" id="invRefresh">${ICON.restart} Refresh</button>
+    </div>`;
+  const tip = $('#invTip', body);
+  const show = el => {
+    tip.innerHTML = el.dataset.tip;
+    tip.style.display = 'block';
+    const r = el.getBoundingClientRect(), mr = m.el.querySelector('.modal').getBoundingClientRect();
+    tip.style.left = `${Math.min(r.left - mr.left, mr.width - 260)}px`;
+    tip.style.top = `${r.bottom - mr.top + m.el.querySelector('.modal').scrollTop + 6}px`;
+  };
+  $$('.inv-slot[data-tip]', body).forEach(el => {
+    el.addEventListener('mouseenter', () => show(el));
+    el.addEventListener('focus', () => show(el));
+    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    el.addEventListener('blur', () => { tip.style.display = 'none'; });
+  });
+  $('#invRefresh', body).addEventListener('click', () => { m.close(); openInventory(name); });
 }
 
 // ---------------------------------------------------------------- settings tab

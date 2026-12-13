@@ -348,7 +348,10 @@ function watchGeyserConfig(s) {
 }
 async function startServer(s) {
   await ensureImage(s);
-  if (s.edition === 'bedrock') await hostAddrsReady; // needed for SERVER_UDP_PORTS
+  if (s.edition === 'bedrock') {
+    await hostAddrsReady; // needed for SERVER_UDP_PORTS
+    await ensureBedrockPack(s).catch(e => console.error(`[${s.id}] could not install inventory add-on:`, e.message));
+  }
   const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;
   if (crossplay) await patchGeyserPort(s).catch(() => {});
   const info = await ensureContainer(s);
@@ -612,6 +615,162 @@ function backupPath(s, name) {
   return path.join(backupDir(s), name);
 }
 
+// ---------------------------------------------------------------- inventories
+function readProps(s) {
+  return fsp.readFile(path.join(serverDir(s), 'server.properties'), 'utf8').then(text => {
+    const props = {};
+    for (const line of text.split(/\r?\n/)) {
+      const m = /^\s*([^#!][^=]*?)\s*=\s*(.*)$/.exec(line);
+      if (m) props[m[1]] = m[2];
+    }
+    return props;
+  }, () => ({}));
+}
+
+// Java Edition NBT (big-endian, as stored in playerdata/<uuid>.dat).
+function parseNbt(buf) {
+  let o = 0;
+  const rd = {
+    1: () => buf.readInt8(o++),
+    2: () => { const v = buf.readInt16BE(o); o += 2; return v; },
+    3: () => { const v = buf.readInt32BE(o); o += 4; return v; },
+    4: () => { const v = buf.readBigInt64BE(o); o += 8; return Number(v); },
+    5: () => { const v = buf.readFloatBE(o); o += 4; return v; },
+    6: () => { const v = buf.readDoubleBE(o); o += 8; return v; },
+    7: () => { const n = rd[3](); const v = Array.from(buf.subarray(o, o + n), b => (b << 24) >> 24); o += n; return v; },
+    8: () => { const n = buf.readUInt16BE(o); o += 2; const v = buf.toString('utf8', o, o + n); o += n; return v; },
+    9: () => { const t = buf[o++]; const n = rd[3](); const a = []; for (let i = 0; i < n; i++) a.push(rd[t]()); return a; },
+    10: () => { const obj = {}; for (;;) { const t = buf[o++]; if (t === 0) return obj; const k = rd[8](); obj[k] = rd[t](); } },
+    11: () => { const n = rd[3](); const a = []; for (let i = 0; i < n; i++) a.push(rd[3]()); return a; },
+    12: () => { const n = rd[3](); const a = []; for (let i = 0; i < n; i++) a.push(rd[4]()); return a; },
+  };
+  const type = buf[o++];
+  rd[8](); // root name
+  return rd[type]();
+}
+function textOf(v) { // custom names: plain text, JSON text components, or NBT compounds
+  if (v == null) return null;
+  if (typeof v === 'string') { try { return textOf(JSON.parse(v)); } catch { return v; } }
+  if (Array.isArray(v)) return v.map(textOf).join('');
+  if (typeof v === 'object') return (v.text || v.translate || '') + (Array.isArray(v.extra) ? v.extra.map(textOf).join('') : '');
+  return String(v);
+}
+function enchList(e) {
+  if (!e || typeof e !== 'object') return [];
+  if (Array.isArray(e)) return e.map(x => ({ id: String(x.id), level: x.lvl })); // before 1.20.5
+  const levels = e.levels && typeof e.levels === 'object' ? e.levels : e;
+  return Object.entries(levels).filter(([, lvl]) => typeof lvl === 'number').map(([id, level]) => ({ id, level }));
+}
+function javaItem(it, slot) {
+  if (!it || !it.id) return null;
+  const c = it.components || {}, tag = it.tag || {};
+  const out = { slot, id: it.id, count: it.count != null ? it.count : (it.Count != null ? it.Count : 1) };
+  const name = textOf(c['minecraft:custom_name'] != null ? c['minecraft:custom_name'] : tag.display && tag.display.Name);
+  if (name) out.name = name;
+  const ench = enchList(c['minecraft:enchantments'] || tag.Enchantments).concat(enchList(c['minecraft:stored_enchantments'] || tag.StoredEnchantments));
+  if (ench.length) out.enchantments = ench;
+  const damage = c['minecraft:damage'] != null ? c['minecraft:damage'] : tag.Damage;
+  if (damage) out.damage = damage;
+  return out;
+}
+const DIMENSIONS = { 0: 'minecraft:overworld', '-1': 'minecraft:the_nether', 1: 'minecraft:the_end' };
+const GAMEMODES = ['survival', 'creative', 'adventure', 'spectator'];
+
+async function javaInventory(s, name) {
+  let cache = [];
+  try { cache = JSON.parse(await fsp.readFile(path.join(serverDir(s), 'usercache.json'), 'utf8')); } catch { /* none yet */ }
+  const entry = Array.isArray(cache) && cache.find(e => e && e.name && e.name.toLowerCase() === name.toLowerCase());
+  if (!entry || !/^[0-9a-f-]{32,36}$/i.test(entry.uuid)) throw httpErr(404, `${name} hasn't joined this server yet.`);
+  const level = (await readProps(s))['level-name'] || 'world';
+  const file = safePath(s, `${level}/playerdata/${entry.uuid}.dat`);
+  let live = false;
+  const info = await inspect(cname(s));
+  if (info && info.State.Running) {
+    const online = await onlinePlayers(s, info).catch(() => []);
+    if (online.some(n => n.toLowerCase() === name.toLowerCase())) {
+      // Ask the server to write player data so the file is current.
+      const before = await fsp.stat(file).then(st => st.mtimeMs, () => 0);
+      await execIn(cname(s), ['rcon-cli', 'save-all']).catch(() => {});
+      for (let i = 0; i < 15; i++) {
+        await sleep(200);
+        if (await fsp.stat(file).then(st => st.mtimeMs, () => 0) !== before) break;
+      }
+      live = true;
+    }
+  }
+  let raw;
+  try { raw = await fsp.readFile(file); } catch { throw httpErr(404, `No saved data for ${name} yet.`); }
+  const data = parseNbt(raw[0] === 0x1f ? zlib.gunzipSync(raw) : raw);
+  const savedAt = (await fsp.stat(file)).mtimeMs;
+  const inventory = [], armor = {};
+  const legacyArmor = { 103: 'head', 102: 'chest', 101: 'legs', 100: 'feet', '-106': 'offhand' };
+  for (const it of data.Inventory || []) {
+    const slot = it.Slot;
+    if (legacyArmor[slot]) { const x = javaItem(it, legacyArmor[slot]); if (x) armor[legacyArmor[slot]] = x; }
+    else if (slot >= 0 && slot < 36) { const x = javaItem(it, slot); if (x) inventory.push(x); }
+  }
+  for (const key of ['head', 'chest', 'legs', 'feet', 'offhand']) { // 1.21.5+
+    const x = javaItem(data.equipment && data.equipment[key], key);
+    if (x) armor[key] = x;
+  }
+  const ender = (data.EnderItems || []).map(it => javaItem(it, it.Slot)).filter(Boolean);
+  const dim = data.Dimension;
+  return {
+    edition: 'java', name: entry.name, live, savedAt, inventory, armor, ender,
+    stats: {
+      health: data.Health, maxHealth: 20, food: data.foodLevel, xpLevel: data.XpLevel,
+      dimension: typeof dim === 'string' ? dim : DIMENSIONS[dim],
+      pos: Array.isArray(data.Pos) ? data.Pos.map(Math.floor) : null,
+      gamemode: GAMEMODES[data.playerGameType],
+    },
+  };
+}
+
+// Bedrock has no command that prints an inventory, so the Blockyard add-on
+// (bedrock-pack/) answers a /scriptevent with a JSON line in the console.
+const PACK_SRC = path.join(__dirname, 'bedrock-pack');
+const PACK_ID = '1d508c0e-83b8-4a0d-93bd-53875964000f';
+async function ensureBedrockPack(s) {
+  await fsp.cp(PACK_SRC, path.join(serverDir(s), 'behavior_packs', 'blockyard_inventory'), { recursive: true, force: true });
+  const level = (await readProps(s))['level-name'] || 'Bedrock level';
+  const worldDir = safePath(s, `worlds/${level}`);
+  await fsp.mkdir(worldDir, { recursive: true });
+  const file = path.join(worldDir, 'world_behavior_packs.json');
+  let packs = [];
+  try { packs = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* new list */ }
+  if (!Array.isArray(packs)) packs = [];
+  if (!packs.some(p => p && p.pack_id === PACK_ID)) {
+    packs.push({ pack_id: PACK_ID, version: [1, 0, 0] });
+    await fsp.writeFile(file, JSON.stringify(packs, null, 2));
+  }
+}
+async function bedrockInventory(s, name) {
+  const info = await inspect(cname(s));
+  if (!info || !info.State.Running) throw httpErr(409, 'Start the server to see Bedrock inventories.');
+  const requestId = crypto.randomBytes(4).toString('hex');
+  const since = Math.floor(Date.now() / 1000) - 2;
+  await execIn(cname(s), ['send-command', 'scriptevent', 'blockyard:inv', requestId, ...name.split(/\s+/)]);
+  const marker = `BLOCKYARD_INV ${requestId} `;
+  for (let i = 0; i < 20; i++) {
+    await sleep(400);
+    const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}`);
+    const text = stripAnsi((await readAll(res)).toString());
+    const at = text.indexOf(marker);
+    if (at === -1) continue;
+    const line = text.slice(at + marker.length).split(/\r?\n/)[0];
+    let data;
+    try { data = JSON.parse(line); } catch { throw httpErr(502, 'The server sent an inventory Blockyard could not read.'); }
+    if (data.error === 'offline') throw httpErr(404, `${name} isn't online. Bedrock inventories can only be seen while the player is online.`);
+    return { edition: 'bedrock', live: true, savedAt: Date.now(), ender: null, ...data };
+  }
+  const started = new Date(info.State.StartedAt).getTime();
+  const packFile = path.join(serverDir(s), 'behavior_packs', 'blockyard_inventory', 'manifest.json');
+  const installedAt = await fsp.stat(packFile).then(st => st.mtimeMs, () => Infinity);
+  throw httpErr(504, installedAt > started
+    ? 'Restart the server once to turn on inventory viewing. Blockyard has installed a small add-on that loads on the next start.'
+    : "The server didn't answer. Check the console for errors from the Blockyard Inventory add-on.");
+}
+
 // ---------------------------------------------------------------- files
 function safePath(s, rel) {
   const root = serverDir(s);
@@ -826,6 +985,13 @@ route('GET', '/api/servers/:id/stats', async (req, res, p) => {
     players, maxPlayers: s.settings.maxPlayers, disk,
     startedAt: running ? info.State.StartedAt : null,
   });
+});
+
+route('GET', '/api/servers/:id/players/:name/inventory', async (req, res, p) => {
+  const s = getServer(p.id);
+  const name = p.name.trim();
+  if (!/^[\w .-]{1,32}$/.test(name)) throw httpErr(400, 'Invalid player name');
+  send(res, 200, s.edition === 'java' ? await javaInventory(s, name) : await bedrockInventory(s, name));
 });
 
 // files

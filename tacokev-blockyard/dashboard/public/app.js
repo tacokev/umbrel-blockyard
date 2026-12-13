@@ -1,0 +1,828 @@
+'use strict';
+/* Blockyard panel front end: vanilla JS, hash routing, no build step. */
+
+const $ = (sel, el = document) => el.querySelector(sel);
+const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const S = { servers: [], system: null, stats: {}, history: {}, route: { page: 'home' }, es: null, consoleId: null, filePath: '' };
+
+const STATUS = {
+  online: 'Online', offline: 'Offline', starting: 'Starting', installing: 'Installing', stopping: 'Stopping',
+  restarting: 'Restarting', crashed: 'Crashed', 'backing-up': 'Backing up', restoring: 'Restoring',
+};
+const TYPES = {
+  PAPER: { name: 'Paper', desc: 'Fast, supports plugins. Best for most servers.', rec: true },
+  VANILLA: { name: 'Vanilla', desc: 'The official server, unmodified.' },
+  FABRIC: { name: 'Fabric', desc: 'Lightweight mod loader for modern mods.' },
+  PURPUR: { name: 'Purpur', desc: 'Paper with extra gameplay options.' },
+  FORGE: { name: 'Forge', desc: 'Classic mod loader for big modpacks.' },
+};
+const CROSSPLAY = ['PAPER', 'PURPUR', 'FABRIC'];
+
+const ICON = {
+  plus: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>',
+  play: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M7 5v14l12-7z" fill="currentColor"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" width="15" height="15"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></svg>',
+  restart: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  kill: '<svg viewBox="0 0 24 24" width="15" height="15"><path d="M13 2 4 14h7l-1 8 9-12h-7z" fill="currentColor"/></svg>',
+  copy: '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="9" y="9" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+  cpu: '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="6" y="6" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3" stroke="currentColor" stroke-width="2"/></svg>',
+  mem: '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="7" width="18" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 11v2M11 11v2M15 11v2M7 17v3M17 17v3" stroke="currentColor" stroke-width="2"/></svg>',
+  disk: '<svg viewBox="0 0 24 24" width="16" height="16"><ellipse cx="12" cy="6" rx="8" ry="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+  users: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="9" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2 21c0-4 3-6 7-6s7 2 7 6M16 4a4 4 0 0 1 0 8M22 21c0-3-1.5-5-4-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  server: '<svg viewBox="0 0 24 24" width="16" height="16"><rect x="3" y="4" width="18" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="3" y="13" width="18" height="7" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M7 7.5h.01M7 16.5h.01" stroke="currentColor" stroke-width="3" stroke-linecap="round"/></svg>',
+  clock: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  folder: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="#e8b04a"/></svg>',
+  file: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="#8a93ab" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v4h4" fill="none" stroke="#8a93ab" stroke-width="1.8"/></svg>',
+  x: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
+  globe: '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+  phone: '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="6" y="2" width="12" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="4" y="10" width="16" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+};
+
+// ---------------------------------------------------------------- helpers
+async function api(method, url, body, opts = {}) {
+  const init = { method, headers: {} };
+  if (body !== undefined) {
+    if (opts.raw) init.body = body;
+    else { init.body = JSON.stringify(body); init.headers['Content-Type'] = 'application/json'; }
+  }
+  const res = await fetch('api/' + url, init);
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+  if (!res.ok) throw new Error((data && data.error) || `Request failed (${res.status})`);
+  return data;
+}
+function toast(msg, kind = 'ok') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $('#toasts').appendChild(el);
+  setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity .3s'; setTimeout(() => el.remove(), 300); }, kind === 'err' ? 6000 : 3200);
+}
+const fmtBytes = b => {
+  if (!b) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+  return `${(b / 1024 ** i).toFixed(i > 1 ? 1 : 0)} ${u[i]}`;
+};
+const fmtMem = mb => mb >= 1024 ? `${(mb / 1024).toFixed(mb % 1024 ? 1 : 0)} GB` : `${mb} MB`;
+function fmtUptime(iso) {
+  if (!iso) return '—';
+  let s = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  const d = Math.floor(s / 86400); s %= 86400;
+  const h = Math.floor(s / 3600); s %= 3600;
+  const m = Math.floor(s / 60);
+  if (d) return `${d}d ${h}h`;
+  if (h) return `${h}h ${m}m`;
+  return `${m}m ${s % 60}s`;
+}
+const fmtDate = ms => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const meterClass = pct => pct > 90 ? 'meter bad' : pct > 75 ? 'meter warn' : 'meter';
+const host = () => (S.system && S.system.addresses && S.system.addresses.lan) || location.hostname;
+const addrOf = (s, port) => `${host()}:${port || s.port}`;
+const isBusy = s => ['installing', 'stopping', 'restarting', 'backing-up', 'restoring'].includes(s.status) || (s.status === 'starting' && !s.running);
+const edIcon = (s, sm) => `<div class="ed-icon ${s.edition}${sm ? ' sm' : ''}">${s.edition === 'java' ? 'J' : 'B'}</div>`;
+const softwareName = s => s.edition === 'java' ? (TYPES[s.type] ? TYPES[s.type].name : s.type) : 'Bedrock';
+function copy(text) {
+  const done = () => toast(`Copied ${text}`);
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, () => fallbackCopy(text, done));
+  else fallbackCopy(text, done);
+}
+function fallbackCopy(text, done) {
+  const ta = document.createElement('textarea');
+  ta.value = text; document.body.appendChild(ta); ta.select();
+  try { document.execCommand('copy'); done(); } catch { toast('Copy failed', 'err'); }
+  ta.remove();
+}
+const server = id => S.servers.find(s => s.id === id);
+
+// ---------------------------------------------------------------- modal
+function modal(html, { wide } = {}) {
+  const back = document.createElement('div');
+  back.className = 'modal-back';
+  back.innerHTML = `<div class="modal${wide ? ' wide' : ''}">${html}</div>`;
+  back.addEventListener('mousedown', e => { if (e.target === back) close(); });
+  const onKey = e => { if (e.key === 'Escape') close(); };
+  document.addEventListener('keydown', onKey);
+  function close() { back.remove(); document.removeEventListener('keydown', onKey); }
+  $('#modalRoot').appendChild(back);
+  $$('[data-close]', back).forEach(b => b.addEventListener('click', close));
+  return { el: back, close };
+}
+function confirmDialog(title, text, { danger, ok = 'Confirm', extra = '' } = {}) {
+  return new Promise(resolve => {
+    const m = modal(`
+      <div class="modal-head"><h2>${esc(title)}</h2><button class="icon-btn" data-close>${ICON.x}</button></div>
+      <div class="modal-body"><p class="muted" style="margin:0">${text}</p>${extra}</div>
+      <div class="modal-foot"><span></span><div style="display:flex;gap:10px">
+        <button class="btn btn-ghost" data-close>Cancel</button>
+        <button class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="cfmOk">${esc(ok)}</button></div></div>`);
+    let answered = false;
+    $('#cfmOk', m.el).addEventListener('click', () => { answered = true; const extraVals = {}; $$('input[type=checkbox]', m.el).forEach(c => { extraVals[c.name] = c.checked; }); m.close(); resolve(extraVals); });
+    const obs = new MutationObserver(() => { if (!m.el.isConnected) { obs.disconnect(); if (!answered) resolve(null); } });
+    obs.observe($('#modalRoot'), { childList: true });
+  });
+}
+
+// ---------------------------------------------------------------- data refresh
+async function refresh() {
+  try {
+    const [servers, system] = await Promise.all([api('GET', 'servers'), api('GET', 'system')]);
+    S.servers = servers;
+    S.system = system;
+  } catch (e) { console.warn(e); }
+  renderSidebar();
+  const r = S.route;
+  if (r.page === 'home') updateHome();
+  if (r.page === 'server') {
+    if (!server(r.id)) { location.hash = '#/'; return; }
+    renderServerHeader();
+    refreshStats(r.id);
+  }
+}
+async function refreshStats(id) {
+  try {
+    const st = await api('GET', `servers/${id}/stats`);
+    S.stats[id] = st;
+    const h = S.history[id] || (S.history[id] = { cpu: [], mem: [] });
+    h.cpu.push(st.running ? st.cpu : 0); h.mem.push(st.running ? st.mem : 0);
+    if (h.cpu.length > 40) { h.cpu.shift(); h.mem.shift(); }
+    if (S.route.page === 'server' && S.route.id === id) { renderStats(); if (S.route.tab === 'players') renderOnlinePlayers(); }
+  } catch (e) { console.warn(e); }
+}
+
+// ---------------------------------------------------------------- sidebar
+function renderSidebar() {
+  const r = S.route;
+  $('#serverNav').innerHTML = S.servers.length ? S.servers.map(s => `
+    <a class="srv-link ${r.page === 'server' && r.id === s.id ? 'active' : ''}" href="#/s/${s.id}">
+      ${edIcon(s, true)}<span class="srv-name">${esc(s.name)}</span><span class="dot ${s.status}" title="${STATUS[s.status] || s.status}"></span>
+    </a>`).join('') : '<div class="srv-empty">No servers yet</div>';
+  $$('.nav-link').forEach(a => a.classList.toggle('active', a.dataset.nav === r.page));
+  const sys = S.system;
+  if (sys) {
+    const memPct = (1 - sys.mem.available / sys.mem.total) * 100;
+    $('#sidebarFoot').innerHTML = `
+      <div style="display:flex;justify-content:space-between"><span>Umbrel memory</span><span>${fmtBytes(sys.mem.total - sys.mem.available)} / ${fmtBytes(sys.mem.total)}</span></div>
+      <div class="${meterClass(memPct)}"><i style="width:${memPct.toFixed(1)}%"></i></div>
+      <div>Blockyard v${esc(sys.version)} · ${esc(sys.arch)}</div>`;
+  }
+}
+
+// ---------------------------------------------------------------- router
+function parseRoute() {
+  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  if (parts[0] === 's' && parts[1]) return { page: 'server', id: parts[1], tab: parts[2] || 'console' };
+  return { page: 'home' };
+}
+function onRoute() {
+  const prev = S.route;
+  S.route = parseRoute();
+  $('#sidebar').classList.remove('open');
+  if (!(prev.page === 'server' && S.route.page === 'server' && prev.id === S.route.id)) closeConsole();
+  if (S.route.page === 'server') {
+    if (!server(S.route.id)) { refresh(); return; }
+    if (prev.page !== 'server' || prev.id !== S.route.id) renderServerPage();
+    renderTab();
+  } else renderHome();
+  renderSidebar();
+  window.scrollTo(0, 0);
+}
+
+// ---------------------------------------------------------------- home
+function renderHome() {
+  $('#crumbs').innerHTML = '<b>Overview</b>';
+  $('#topbarRight').innerHTML = '';
+  $('#main').innerHTML = `
+    <div class="page-head">
+      <div><h1>Your servers</h1><p>Minecraft Java and Bedrock servers hosted on your Umbrel.</p></div>
+      <button class="btn btn-primary" data-new>${ICON.plus} Create server</button>
+    </div>
+    <div class="stat-grid" id="homeStats"></div>
+    <div id="homeServers"></div>`;
+  $('[data-new]').addEventListener('click', openCreate);
+  updateHome();
+}
+function updateHome() {
+  const sys = S.system;
+  const statsEl = $('#homeStats');
+  if (!statsEl) return;
+  if (sys) {
+    const memUsed = sys.mem.total - sys.mem.available;
+    const memPct = memUsed / sys.mem.total * 100;
+    const diskUsed = sys.disk.total - sys.disk.free;
+    const diskPct = sys.disk.total ? diskUsed / sys.disk.total * 100 : 0;
+    const online = S.servers.filter(s => s.status === 'online').length;
+    statsEl.innerHTML = `
+      <div class="card stat"><div class="stat-label">${ICON.server} Servers online</div><div class="stat-value">${online}<small>/ ${S.servers.length}</small></div><div class="stat-sub">${S.servers.filter(s => s.edition === 'java').length} Java · ${S.servers.filter(s => s.edition === 'bedrock').length} Bedrock</div></div>
+      <div class="card stat"><div class="stat-label">${ICON.cpu} CPU</div><div class="stat-value">${sys.cpu.toFixed(0)}<small>%</small></div><div class="${meterClass(sys.cpu)}"><i style="width:${sys.cpu}%"></i></div><div class="stat-sub">${sys.cpus} cores</div></div>
+      <div class="card stat"><div class="stat-label">${ICON.mem} Memory</div><div class="stat-value">${fmtBytes(memUsed)}<small>/ ${fmtBytes(sys.mem.total)}</small></div><div class="${meterClass(memPct)}"><i style="width:${memPct}%"></i></div><div class="stat-sub">${fmtBytes(sys.mem.available)} available for new servers</div></div>
+      <div class="card stat"><div class="stat-label">${ICON.disk} Storage</div><div class="stat-value">${fmtBytes(diskUsed)}<small>/ ${fmtBytes(sys.disk.total)}</small></div><div class="${meterClass(diskPct)}"><i style="width:${diskPct}%"></i></div><div class="stat-sub">${fmtBytes(sys.disk.free)} free</div></div>`;
+  }
+  const list = $('#homeServers');
+  if (!S.servers.length) {
+    list.innerHTML = `<div class="card empty">
+      <img class="art" src="icon.svg" alt="">
+      <h2>Launch your first server</h2>
+      <p>Pick Java or Bedrock, choose your software, and you'll have a world ready to join in a couple of minutes.</p>
+      <button class="btn btn-primary" data-new2>Create server</button></div>`;
+    $('[data-new2]').addEventListener('click', openCreate);
+    return;
+  }
+  list.innerHTML = `<div class="server-grid">${S.servers.map(s => {
+    const st = S.stats[s.id];
+    return `<div class="card server-card" data-go="${s.id}">
+      <div class="server-card-top">${edIcon(s)}<div class="t"><b>${esc(s.name)}</b><span>${softwareName(s)} · ${esc(s.version)}</span></div>
+        <span class="pill ${s.status}"><span class="dot ${s.status}"></span>${STATUS[s.status] || s.status}</span></div>
+      <div class="addr"><span>${esc(addrOf(s))}</span><button class="icon-btn" data-copy="${esc(addrOf(s))}" title="Copy address">${ICON.copy}</button></div>
+      <div class="server-card-foot">
+        <span style="display:flex;gap:6px;align-items:center">${ICON.users} ${st && st.running ? st.players.length : 0} / ${s.settings.maxPlayers}</span>
+        ${s.edition === 'java' ? `<span style="display:flex;gap:6px;align-items:center">${ICON.mem} ${fmtMem(s.memory)}</span>` : ''}
+        <span>${s.running ? `<button class="btn btn-sm btn-stop" data-power="stop" data-id="${s.id}" ${isBusy(s) ? 'disabled' : ''}>${ICON.stop} Stop</button>` : `<button class="btn btn-sm btn-start" data-power="start" data-id="${s.id}" ${isBusy(s) ? 'disabled' : ''}>${ICON.play} Start</button>`}</span>
+      </div></div>`;
+  }).join('')}</div>`;
+  $$('[data-go]', list).forEach(c => c.addEventListener('click', e => { if (!e.target.closest('button')) location.hash = `#/s/${c.dataset.go}`; }));
+  $$('[data-copy]', list).forEach(b => b.addEventListener('click', () => copy(b.dataset.copy)));
+  $$('[data-power]', list).forEach(b => b.addEventListener('click', () => power(b.dataset.id, b.dataset.power)));
+  S.servers.filter(s => s.running).forEach(s => { if (!S.stats[s.id] || Math.random() < 0.34) refreshStats(s.id); });
+}
+
+// ---------------------------------------------------------------- power
+async function power(id, action) {
+  const s = server(id);
+  if (action === 'kill' && !await confirmDialog('Force kill server?', 'This cuts power to the server immediately. Anything not saved since the last autosave will be lost.', { danger: true, ok: 'Kill' })) return;
+  try {
+    await api('POST', `servers/${id}/power`, { action });
+    toast({ start: `Starting ${s.name}…`, stop: `Stopping ${s.name}…`, restart: `Restarting ${s.name}…`, kill: `${s.name} killed` }[action]);
+    setTimeout(refresh, 400);
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- server page
+function renderServerPage() {
+  const s = server(S.route.id);
+  $('#crumbs').innerHTML = `<a href="#/">Servers</a><span>/</span><b>${esc(s.name)}</b>`;
+  $('#topbarRight').innerHTML = '';
+  $('#main').innerHTML = `
+    <div id="srvHeader"></div>
+    <div class="tabs" id="tabs"></div>
+    <div id="tabBody"></div>`;
+  renderServerHeader();
+  refreshStats(s.id);
+}
+function renderServerHeader() {
+  const s = server(S.route.id);
+  const el = $('#srvHeader');
+  if (!s || !el) return;
+  $('#crumbs').innerHTML = `<a href="#/">Servers</a><span>/</span><b>${esc(s.name)}</b>`;
+  const busy = isBusy(s);
+  const addrs = (S.system && S.system.addresses) || {};
+  const boxes = [];
+  const mainLabel = s.edition === 'java' ? 'Java address' : 'Bedrock address';
+  boxes.push({ icon: ICON.globe, label: `${mainLabel} (home network)`, val: addrOf(s) });
+  if (s.crossplay && s.bedrockPort) boxes.push({ icon: ICON.phone, label: 'Bedrock players (crossplay)', val: addrOf(s, s.bedrockPort) });
+  if (addrs.tailscale) boxes.push({ icon: ICON.lock, label: 'From anywhere (Tailscale)', val: `${addrs.tailscale}:${s.port}` });
+  el.innerHTML = `
+    <div class="card srv-hero ${s.edition}">
+      ${edIcon(s)}
+      <div class="srv-title">
+        <h1>${esc(s.name)} <span class="pill ${s.status}"><span class="dot ${s.status}"></span>${STATUS[s.status] || s.status}</span></h1>
+        <div class="srv-meta">
+          <span class="badge badge-${s.edition}">${s.edition}</span>
+          <span class="badge badge-soft">${softwareName(s)} ${esc(s.version)}</span>
+          ${s.crossplay ? '<span class="badge badge-x">Crossplay</span>' : ''}
+          ${s.statusDetail ? `<span><span class="spinner" style="width:11px;height:11px;vertical-align:-1px"></span> ${esc(s.statusDetail)}</span>` : ''}
+        </div>
+      </div>
+      <div class="power">
+        <button class="btn btn-start" data-p="start" ${s.running || busy ? 'disabled' : ''}>${ICON.play} Start</button>
+        <button class="btn btn-restart" data-p="restart" ${!s.running || busy ? 'disabled' : ''}>${ICON.restart} Restart</button>
+        <button class="btn btn-stop" data-p="stop" ${!s.running || busy ? 'disabled' : ''}>${ICON.stop} Stop</button>
+        <button class="btn btn-ghost" data-p="kill" title="Force kill" ${!s.running ? 'disabled' : ''}>${ICON.kill}</button>
+      </div>
+    </div>
+    ${s.error ? `<div class="notice err"><b>Error:</b><span class="grow">${esc(s.error)}</span></div>` : ''}
+    ${s.status === 'crashed' ? '<div class="notice err"><span class="grow">The server stopped unexpectedly. Check the console for the error, then start it again.</span></div>' : ''}
+    ${s.needsRestart ? `<div class="notice warn"><span class="grow">You changed settings while the server was running. Restart it to apply them.</span><button class="btn btn-sm btn-restart" data-p="restart" ${busy ? 'disabled' : ''}>Restart now</button></div>` : ''}
+    ${s.edition === 'bedrock' && S.system && S.system.arch !== 'x64' ? '<div class="notice info"><span class="grow">Bedrock\'s official server is built for Intel/AMD. On this ARM device it runs through an emulator, so it can be slow. For the smoothest experience, use a Paper Java server with crossplay enabled, so Bedrock players can join it too.</span></div>' : ''}
+    <div class="addr-row">${boxes.map(b => `
+      <div class="card addr-box">${b.icon}<div><div class="lbl">${b.label}</div><div class="val">${esc(b.val)}</div></div>
+        <button class="btn btn-sm" data-copy="${esc(b.val)}">${ICON.copy} Copy</button></div>`).join('')}
+    </div>`;
+  $$('[data-p]', el).forEach(b => b.addEventListener('click', () => power(s.id, b.dataset.p)));
+  $$('[data-copy]', el).forEach(b => b.addEventListener('click', () => copy(b.dataset.copy)));
+  const tabs = [['console', 'Console'], ['players', 'Players'], ['settings', 'Settings'], ['files', 'Files'], ['backups', 'Backups']];
+  $('#tabs').innerHTML = tabs.map(([k, n]) => `<a class="tab ${S.route.tab === k ? 'active' : ''}" href="#/s/${s.id}/${k}">${n}</a>`).join('');
+  if (S.route.tab === 'players') renderOnlinePlayers();
+}
+
+function renderTab() {
+  $$('#tabs .tab').forEach(t => t.classList.toggle('active', t.getAttribute('href').endsWith('/' + S.route.tab)));
+  const tab = S.route.tab;
+  if (tab !== 'console') closeConsole();
+  ({ console: tabConsole, players: tabPlayers, settings: tabSettings, files: tabFiles, backups: tabBackups }[tab] || tabConsole)();
+}
+
+// ---------------------------------------------------------------- console tab
+function tabConsole() {
+  const s = server(S.route.id);
+  $('#tabBody').innerHTML = `
+    <div class="console-wrap">
+      <div class="console">
+        <div class="console-head"><div class="lights"><i></i><i></i><i></i></div><span>Live console</span><span style="margin-left:auto" id="conState">connecting…</span></div>
+        <div class="console-out" id="conOut"></div>
+        <form class="console-in" id="conForm"><span>&gt;</span><input id="conInput" autocomplete="off" spellcheck="false" placeholder="Type a command, e.g. say Hello or time set day"><button class="btn btn-sm btn-primary">Send</button></form>
+      </div>
+      <div class="side-stack" id="statsSide"></div>
+    </div>`;
+  renderStats();
+  const history = [];
+  let hIdx = 0;
+  const input = $('#conInput');
+  $('#conForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    const cmd = input.value.trim();
+    if (!cmd) return;
+    history.push(cmd); hIdx = history.length; input.value = '';
+    appendLine(`> ${cmd}`, 'l-cmd');
+    try {
+      const r = await api('POST', `servers/${s.id}/command`, { command: cmd });
+      if (r.output) r.output.split('\n').forEach(l => appendLine(l, 'l-sys'));
+    } catch (err) { appendLine(`[Blockyard] ${err.message}`, 'l-err'); }
+  });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'ArrowUp' && hIdx > 0) { input.value = history[--hIdx]; e.preventDefault(); }
+    if (e.key === 'ArrowDown') { hIdx = Math.min(history.length, hIdx + 1); input.value = history[hIdx] || ''; e.preventDefault(); }
+  });
+  openConsole(s.id);
+}
+function lineClass(l) {
+  if (/^\[Blockyard\]/.test(l)) return 'l-sys';
+  if (/(ERROR|SEVERE|Exception|FATAL|\bat [\w.$]+\()/.test(l)) return 'l-err';
+  if (/WARN/.test(l)) return 'l-warn';
+  if (/Done \(|Server started\.|Listening for connections/.test(l)) return 'l-done';
+  if (/joined the game|left the game|Player connected|Player disconnected/.test(l)) return 'l-join';
+  return '';
+}
+function appendLine(text, cls) {
+  const out = $('#conOut');
+  if (!out) return;
+  const atBottom = out.scrollHeight - out.scrollTop - out.clientHeight < 40;
+  const div = document.createElement('div');
+  div.textContent = cls === 'l-cmd' ? text : text.replace(/^>\s*/, ''); // drop the TTY prompt
+  const c = cls || lineClass(text);
+  if (c) div.className = c;
+  out.appendChild(div);
+  while (out.childElementCount > 1500) out.firstChild.remove();
+  if (atBottom) out.scrollTop = out.scrollHeight;
+}
+function openConsole(id) {
+  closeConsole();
+  S.consoleId = id;
+  const out = $('#conOut');
+  if (out) out.innerHTML = '';
+  const es = new EventSource(`api/servers/${id}/console`);
+  S.es = es;
+  es.addEventListener('open', () => { const st = $('#conState'); if (st) st.innerHTML = '<span style="color:var(--accent)">● live</span>'; });
+  es.addEventListener('line', e => appendLine(JSON.parse(e.data)));
+  let retried = false;
+  const retry = () => {
+    es.close();
+    if (S.es !== es || retried) return;
+    retried = true;
+    const st = $('#conState'); if (st) st.textContent = 'waiting for server…';
+    setTimeout(() => { if (S.es === es && S.route.page === 'server' && S.route.id === id && S.route.tab === 'console') openConsole(id); }, 3000);
+  };
+  es.addEventListener('end', retry);
+  es.addEventListener('error', retry);
+}
+function closeConsole() { if (S.es) { const es = S.es; S.es = null; es.close(); } }
+
+function spark(values, max, color) {
+  if (values.length < 2) return '<svg class="spark"></svg>';
+  const w = 260, h = 40, m = Math.max(max, 1e-9);
+  const pts = values.map((v, i) => `${(i / (values.length - 1) * w).toFixed(1)},${(h - 2 - Math.min(1, v / m) * (h - 4)).toFixed(1)}`);
+  return `<svg class="spark" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><polyline points="0,${h} ${pts.join(' ')} ${w},${h}" fill="${color}" fill-opacity=".12" stroke="none"/><polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>`;
+}
+function renderStats() {
+  const el = $('#statsSide');
+  const s = server(S.route.id);
+  if (!el || !s) return;
+  const st = S.stats[s.id] || { running: false, cpu: 0, mem: 0, players: [], disk: 0 };
+  const h = S.history[s.id] || { cpu: [], mem: [] };
+  const cores = (S.system && S.system.cpus) || 1;
+  const memMax = st.memLimit || (S.system ? S.system.mem.total : 1);
+  const memPct = st.mem / memMax * 100;
+  el.innerHTML = `
+    <div class="card mini-stat"><div class="row"><span>${ICON.cpu} CPU</span><b>${st.cpu.toFixed(1)}%</b></div>
+      <div class="${meterClass(st.cpu)}"><i style="width:${Math.min(100, st.cpu)}%"></i></div>${spark(h.cpu, 100, '#4f8cff')}<div class="faint" style="font-size:12px">of ${cores} cores</div></div>
+    <div class="card mini-stat"><div class="row"><span>${ICON.mem} Memory</span><b>${fmtBytes(st.mem)}</b></div>
+      <div class="${meterClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>${spark(h.mem, memMax, '#3ddc84')}<div class="faint" style="font-size:12px">${st.memLimit ? `of ${fmtBytes(st.memLimit)} allocated` : 'in use'}</div></div>
+    <div class="card mini-stat"><div class="row"><span>${ICON.users} Players</span><b>${st.players.length} / ${s.settings.maxPlayers}</b></div>
+      <div style="font-size:13px" class="muted">${st.players.length ? st.players.map(esc).join(', ') : 'Nobody online'}</div></div>
+    <div class="card mini-stat"><div class="row"><span>${ICON.clock} Uptime</span><b>${st.running ? fmtUptime(st.startedAt) : '—'}</b></div>
+      <div class="row" style="margin:0"><span>${ICON.disk} Disk</span><span>${fmtBytes(st.disk)}</span></div></div>`;
+}
+
+// ---------------------------------------------------------------- players tab
+function tabPlayers() {
+  const s = server(S.route.id);
+  const java = s.edition === 'java';
+  $('#tabBody').innerHTML = `
+    <div class="card settings-section"><div class="card-head"><h3>Online now</h3><span class="muted" id="onlineCount"></span></div><ul class="player-list" id="onlineList"></ul></div>
+    <div class="card settings-section"><div class="card-head"><h3>Manage a player</h3></div><div class="card-pad">
+      <form class="input-row" id="pForm" style="flex-wrap:wrap">
+        <input class="input" id="pName" placeholder="${java ? 'Minecraft username' : 'Gamertag'}" style="flex:1;min-width:200px" required>
+        <button class="btn" data-cmd="${java ? 'whitelist add' : 'allowlist add'}">Add to ${java ? 'whitelist' : 'allowlist'}</button>
+        <button class="btn" data-cmd="op">Make operator</button>
+        ${java ? '<button class="btn btn-danger" data-cmd="ban">Ban</button>' : ''}
+      </form>
+      <p class="faint" style="margin:10px 0 0;font-size:12px">The server must be running. ${java ? 'Turn on the whitelist in Settings to allow only whitelisted players to join.' : 'Turn on the allowlist in Settings to allow only listed players to join.'}</p>
+    </div></div>
+    <div class="form-grid" id="lists"></div>`;
+  $$('#pForm [data-cmd]').forEach(b => b.addEventListener('click', e => {
+    e.preventDefault();
+    const n = $('#pName').value.trim();
+    if (!/^[\w .-]{1,32}$/.test(n)) return toast('Enter a valid player name', 'err');
+    runCmd(`${b.dataset.cmd} ${n.includes(' ') ? `"${n}"` : n}`).then(() => setTimeout(loadLists, 800));
+  }));
+  renderOnlinePlayers();
+  loadLists();
+}
+async function runCmd(cmd) {
+  const s = server(S.route.id);
+  try {
+    const r = await api('POST', `servers/${s.id}/command`, { command: cmd });
+    toast(r.output || `Sent: ${cmd}`);
+  } catch (e) { toast(e.message, 'err'); }
+}
+function renderOnlinePlayers() {
+  const s = server(S.route.id);
+  const el = $('#onlineList');
+  if (!el || !s) return;
+  const st = S.stats[s.id] || { players: [] };
+  const java = s.edition === 'java';
+  $('#onlineCount').textContent = `${st.players.length} / ${s.settings.maxPlayers}`;
+  el.innerHTML = st.players.length ? st.players.map(p => `
+    <li><div class="avatar">${java && !p.startsWith('.') ? `<img src="https://mc-heads.net/avatar/${encodeURIComponent(p)}/34" alt="" onerror="this.remove()">` : ''}${esc(p[0] === '.' ? p[1] : p[0]).toUpperCase()}</div>
+      <span class="nm">${esc(p)}</span>
+      <div class="player-actions">
+        <button class="btn btn-sm" data-a="op" data-n="${esc(p)}">Op</button>
+        <button class="btn btn-sm" data-a="kick" data-n="${esc(p)}">Kick</button>
+        ${java ? `<button class="btn btn-sm btn-danger" data-a="ban" data-n="${esc(p)}">Ban</button>` : ''}
+      </div></li>`).join('') : `<li class="muted">${s.running ? 'Nobody is online right now.' : 'The server is offline.'}</li>`;
+  $$('[data-a]', el).forEach(b => b.addEventListener('click', async () => {
+    const n = b.dataset.n;
+    if ((b.dataset.a === 'ban' || b.dataset.a === 'kick') && !await confirmDialog(`${b.dataset.a === 'ban' ? 'Ban' : 'Kick'} ${n}?`, b.dataset.a === 'ban' ? 'They won\'t be able to rejoin until you pardon them.' : 'They can rejoin right away.', { danger: true, ok: b.dataset.a === 'ban' ? 'Ban' : 'Kick' })) return;
+    runCmd(`${b.dataset.a} ${n.includes(' ') ? `"${n}"` : n}`).then(() => setTimeout(loadLists, 800));
+  }));
+}
+async function readJsonFile(id, p) {
+  try { return JSON.parse((await api('GET', `servers/${id}/file?path=${encodeURIComponent(p)}`)).content); } catch { return []; }
+}
+async function loadLists() {
+  const s = server(S.route.id);
+  const el = $('#lists');
+  if (!el) return;
+  const java = s.edition === 'java';
+  const defs = java
+    ? [['Whitelist', 'whitelist.json', 'whitelist remove'], ['Operators', 'ops.json', 'deop'], ['Banned', 'banned-players.json', 'pardon']]
+    : [['Allowlist', 'allowlist.json', 'allowlist remove']];
+  const lists = await Promise.all(defs.map(d => readJsonFile(s.id, d[1])));
+  if (!$('#lists')) return;
+  el.innerHTML = defs.map(([title, , rm], i) => {
+    const names = (Array.isArray(lists[i]) ? lists[i] : []).map(x => x && x.name).filter(Boolean);
+    return `<div class="card"><div class="card-head"><h3>${title}</h3><span class="muted">${names.length}</span></div>
+      <ul class="player-list">${names.length ? names.map(n => `<li><span class="nm">${esc(n)}</span><button class="btn btn-sm btn-ghost" data-rm="${esc(rm)}" data-n="${esc(n)}">Remove</button></li>`).join('') : '<li class="faint">Empty</li>'}</ul></div>`;
+  }).join('');
+  $$('[data-rm]', el).forEach(b => b.addEventListener('click', () => runCmd(`${b.dataset.rm} ${b.dataset.n.includes(' ') ? `"${b.dataset.n}"` : b.dataset.n}`).then(() => setTimeout(loadLists, 800))));
+}
+
+// ---------------------------------------------------------------- settings tab
+const sel = (name, val, opts) => `<select class="input" name="${name}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(val) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+const toggle = (name, val, title, desc) => `<div class="toggle-row"><div><b>${title}</b><span>${desc}</span></div><label class="switch"><input type="checkbox" name="${name}" ${val ? 'checked' : ''}><i></i></label></div>`;
+function memMaxMb() { return S.system ? Math.max(1024, Math.floor((S.system.mem.total / 1048576 - 768) / 256) * 256) : 8192; }
+
+function tabSettings() {
+  const s = server(S.route.id);
+  const st = s.settings;
+  const java = s.edition === 'java';
+  $('#tabBody').innerHTML = `
+    <form id="setForm">
+      <div class="card settings-section"><div class="card-head"><h3>Server</h3></div><div class="card-pad form-grid">
+        <div class="field"><label>Server name</label><input class="input" name="name" value="${esc(s.name)}" maxlength="40"></div>
+        <div class="field"><label>Game version</label><input class="input" name="version" value="${esc(s.version)}" list="verList"><span class="hint">LATEST keeps you on the newest release${java ? ', or enter one like 1.21.4' : ''}.</span>${versionList(s.edition)}</div>
+        ${java ? `<div class="field"><label>Server software</label>${sel('type', s.type, Object.entries(TYPES).map(([k, v]) => [k, v.name]))}<span class="hint">Switching software on an existing world may break plugins or mods. Make a backup first.</span></div>
+        <div class="field"><label>Memory (RAM)</label><div class="range-wrap"><input type="range" name="memory" min="512" max="${memMaxMb()}" step="256" value="${s.memory}"><output>${fmtMem(s.memory)}</output></div><span class="hint">Your Umbrel has ${S.system ? fmtBytes(S.system.mem.total) : '?'} in total, shared with other apps.</span></div>` : ''}
+        <div class="field full">${toggle('autostart', s.autostart !== false, 'Start automatically', 'Start this server when the Umbrel boots, and restart it if it crashes.')}</div>
+      </div></div>
+
+      <div class="card settings-section"><div class="card-head"><h3>Network</h3></div><div class="card-pad form-grid">
+        <div class="field"><label>${java ? 'Java port (TCP)' : 'Bedrock port (UDP)'}</label><input class="input" type="number" name="port" min="1024" max="65535" value="${s.port}"><span class="hint">Ports 25565–25575 and 19132 are used by Crafty if you have it installed.</span></div>
+        ${java ? `<div class="field"><label>Crossplay Bedrock port (UDP)</label><input class="input" type="number" name="bedrockPort" min="1024" max="65535" value="${s.bedrockPort || ''}" placeholder="Picked automatically" ${s.crossplay ? '' : 'disabled'}></div>
+        <div class="field full">${toggle('crossplay', s.crossplay, 'Bedrock crossplay (Geyser + Floodgate)', CROSSPLAY.includes(s.type) ? 'Let phone, console and Windows players join this Java server, without a Java account.' : 'Available with Paper, Purpur or Fabric.')}</div>` : ''}
+      </div></div>
+
+      <div class="card settings-section"><div class="card-head"><h3>Gameplay</h3></div><div class="card-pad form-grid">
+        <div class="field full"><label>${java ? 'Message of the day (MOTD)' : 'Server name shown in the server list'}</label><input class="input" name="motd" value="${esc(st.motd)}" maxlength="120"></div>
+        <div class="field"><label>Game mode</label>${sel('gamemode', st.gamemode, [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure']].concat(java ? [['spectator', 'Spectator']] : []))}</div>
+        <div class="field"><label>Difficulty</label>${sel('difficulty', st.difficulty, [['peaceful', 'Peaceful'], ['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])}</div>
+        <div class="field"><label>Max players</label><input class="input" type="number" name="maxPlayers" min="1" max="500" value="${st.maxPlayers}"></div>
+        <div class="field"><label>View distance (chunks)</label><input class="input" type="number" name="viewDistance" min="3" max="32" value="${st.viewDistance}"><span class="hint">Lower is easier on a Raspberry Pi. 6–10 is a good range.</span></div>
+        ${java ? `<div class="field"><label>Spawn protection radius</label><input class="input" type="number" name="spawnProtection" min="0" max="256" value="${st.spawnProtection}"></div><div></div>` : ''}
+        ${java ? toggle('pvp', st.pvp, 'PvP', 'Players can damage each other.') : toggle('allowCheats', st.allowCheats, 'Allow cheats', 'Lets operators use commands like /give and /gamemode.')}
+        ${toggle('whitelist', st.whitelist, java ? 'Whitelist' : 'Allowlist', 'Only listed players can join. Manage the list on the Players tab.')}
+        ${toggle('onlineMode', st.onlineMode, java ? 'Online mode' : 'Xbox Live sign-in', java ? 'Check accounts with Mojang. Turn this off only for offline or LAN play.' : 'Players must be signed in to Xbox Live.')}
+        ${java ? toggle('allowFlight', st.allowFlight, 'Allow flight', 'Stop players with flight mods from being kicked.') : ''}
+        ${java ? toggle('hardcore', st.hardcore, 'Hardcore', 'One life. Hard difficulty is locked on.') : ''}
+      </div></div>
+
+      <div class="card settings-section"><div class="card-head"><h3>World generation</h3><span class="faint" style="font-size:12px">Only affects newly generated worlds</span></div><div class="card-pad form-grid">
+        <div class="field"><label>Seed</label><input class="input" name="seed" value="${esc(st.seed)}" placeholder="Random"></div>
+        <div class="field"><label>World type</label>${sel('levelType', st.levelType, java ? [['normal', 'Default'], ['flat', 'Superflat'], ['amplified', 'Amplified'], ['large_biomes', 'Large biomes']] : [['normal', 'Default'], ['flat', 'Flat']])}</div>
+      </div></div>
+
+      <div class="card settings-section" style="border-color:rgba(255,92,108,.3)"><div class="card-head"><h3 style="color:#ff8c97">Danger zone</h3></div><div class="card-pad" style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap">
+        <div><b>Delete this server</b><div class="muted" style="font-size:13px">Removes the server. You choose whether its world and backups are deleted too.</div></div>
+        <button type="button" class="btn btn-danger" id="delBtn">Delete server</button>
+      </div></div>
+
+      <div class="save-bar"><button type="button" class="btn btn-ghost" id="resetBtn">Discard changes</button><button class="btn btn-primary" id="saveBtn">Save changes</button></div>
+    </form>`;
+  const form = $('#setForm');
+  const range = $('input[name=memory]', form);
+  if (range) range.addEventListener('input', () => { range.nextElementSibling.textContent = fmtMem(+range.value); });
+  const cp = $('input[name=crossplay]', form);
+  if (cp) cp.addEventListener('change', () => { $('input[name=bedrockPort]', form).disabled = !cp.checked; });
+  $('#resetBtn').addEventListener('click', tabSettings);
+  $('#delBtn').addEventListener('click', () => deleteServer(s));
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const f = name => form.elements[name];
+    const body = {
+      name: f('name').value, version: f('version').value, autostart: f('autostart').checked, port: +f('port').value,
+      settings: {
+        motd: f('motd').value, gamemode: f('gamemode').value, difficulty: f('difficulty').value,
+        maxPlayers: +f('maxPlayers').value, viewDistance: +f('viewDistance').value,
+        whitelist: f('whitelist').checked, onlineMode: f('onlineMode').checked,
+        seed: f('seed').value, levelType: f('levelType').value,
+      },
+    };
+    if (java) {
+      Object.assign(body, { type: f('type').value, memory: +f('memory').value, crossplay: f('crossplay').checked });
+      if (f('crossplay').checked && f('bedrockPort').value) body.bedrockPort = +f('bedrockPort').value;
+      Object.assign(body.settings, { pvp: f('pvp').checked, allowFlight: f('allowFlight').checked, hardcore: f('hardcore').checked, spawnProtection: +f('spawnProtection').value });
+    } else body.settings.allowCheats = f('allowCheats').checked;
+    const btn = $('#saveBtn');
+    btn.disabled = true;
+    try {
+      const updated = await api('PATCH', `servers/${s.id}`, body);
+      Object.assign(s, updated);
+      toast(updated.running ? 'Saved. Restart the server to apply your changes.' : 'Settings saved');
+      await refresh();
+      tabSettings();
+    } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
+  });
+}
+function versionList(edition) {
+  const v = edition === 'java'
+    ? ['LATEST', 'SNAPSHOT', '1.21.4', '1.21.1', '1.20.6', '1.20.4', '1.20.1', '1.19.4', '1.18.2', '1.16.5', '1.12.2', '1.8.9']
+    : ['LATEST', 'PREVIEW'];
+  return `<datalist id="verList">${v.map(x => `<option value="${x}">`).join('')}</datalist>`;
+}
+async function deleteServer(s) {
+  const r = await confirmDialog(`Delete ${s.name}?`, 'The server will be stopped and removed from Blockyard.', {
+    danger: true, ok: 'Delete server',
+    extra: `<label class="toggle-row" style="margin-top:16px;cursor:pointer"><div><b>Also delete the world and backups</b><span>This can't be undone.</span></div><span class="switch"><input type="checkbox" name="files"><i></i></span></label>`,
+  });
+  if (!r) return;
+  try {
+    await api('DELETE', `servers/${s.id}${r.files ? '?files=1' : ''}`);
+    toast(`${s.name} deleted`);
+    location.hash = '#/';
+    refresh();
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+// ---------------------------------------------------------------- files tab
+function tabFiles() {
+  S.filePath = S.filePath && S.fileServer === S.route.id ? S.filePath : '';
+  S.fileServer = S.route.id;
+  $('#tabBody').innerHTML = `
+    <div class="card">
+      <div class="card-head"><div class="breadcrumb" id="fCrumb"></div>
+        <div style="display:flex;gap:8px"><button class="btn btn-sm" id="fNewDir">New folder</button><button class="btn btn-sm" id="fNewFile">New file</button><label class="btn btn-sm btn-primary">Upload<input type="file" id="fUpload" multiple hidden></label></div></div>
+      <table class="table"><thead><tr><th>Name</th><th class="hide-sm">Size</th><th class="hide-sm">Modified</th><th></th></tr></thead><tbody id="fBody"><tr><td colspan="4" class="muted">Loading…</td></tr></tbody></table>
+    </div>`;
+  $('#fNewDir').addEventListener('click', async () => {
+    const n = prompt('Folder name');
+    if (!n) return;
+    try { await api('POST', `servers/${S.route.id}/mkdir?path=${encodeURIComponent(joinPath(S.filePath, n))}`); loadFiles(); } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#fNewFile').addEventListener('click', () => {
+    const n = prompt('File name');
+    if (n) editFile(joinPath(S.filePath, n), '');
+  });
+  $('#fUpload').addEventListener('change', async e => {
+    const files = [...e.target.files];
+    for (const file of files) {
+      try {
+        toast(`Uploading ${file.name}…`);
+        await api('PUT', `servers/${S.route.id}/file?path=${encodeURIComponent(joinPath(S.filePath, file.name))}`, file, { raw: true });
+      } catch (err) { toast(`${file.name}: ${err.message}`, 'err'); }
+    }
+    e.target.value = '';
+    if (files.length) toast(`Uploaded ${files.length} file${files.length > 1 ? 's' : ''}`);
+    loadFiles();
+  });
+  loadFiles();
+}
+const joinPath = (a, b) => [a, b].filter(Boolean).join('/');
+async function loadFiles() {
+  const id = S.route.id;
+  const p = S.filePath;
+  const segs = p ? p.split('/') : [];
+  $('#fCrumb').innerHTML = `<a href="#" data-p="">/data</a>${segs.map((seg, i) => `<span class="faint">/</span><a href="#" data-p="${esc(segs.slice(0, i + 1).join('/'))}">${esc(seg)}</a>`).join('')}`;
+  $$('#fCrumb a').forEach(a => a.addEventListener('click', e => { e.preventDefault(); S.filePath = a.dataset.p; loadFiles(); }));
+  let list;
+  try { list = await api('GET', `servers/${id}/files?path=${encodeURIComponent(p)}`); } catch (e) { toast(e.message, 'err'); return; }
+  const body = $('#fBody');
+  if (!body) return;
+  body.innerHTML = (p ? `<tr class="clickable" data-up><td colspan="4"><div class="fname">${ICON.folder} ..</div></td></tr>` : '')
+    + (list.length ? list.map(f => `
+      <tr class="clickable" data-name="${esc(f.name)}" data-dir="${f.dir ? 1 : 0}">
+        <td><div class="fname">${f.dir ? ICON.folder : ICON.file}<span>${esc(f.name)}</span></div></td>
+        <td class="muted hide-sm">${f.dir ? '—' : fmtBytes(f.size)}</td>
+        <td class="muted hide-sm">${f.modified ? fmtDate(f.modified) : ''}</td>
+        <td class="actions">${f.dir ? '' : `<a class="btn btn-sm btn-ghost" href="api/servers/${id}/file?download=1&path=${encodeURIComponent(joinPath(p, f.name))}" download>Download</a>`}<button class="btn btn-sm btn-ghost" data-del>Delete</button></td>
+      </tr>`).join('') : '<tr><td colspan="4" class="muted">This folder is empty. Start the server once to generate its files.</td></tr>');
+  const up = $('[data-up]', body);
+  if (up) up.addEventListener('click', () => { S.filePath = segs.slice(0, -1).join('/'); loadFiles(); });
+  $$('tr[data-name]', body).forEach(tr => tr.addEventListener('click', async e => {
+    const full = joinPath(p, tr.dataset.name);
+    if (e.target.closest('a')) return;
+    if (e.target.closest('[data-del]')) {
+      if (!await confirmDialog(`Delete ${tr.dataset.name}?`, `This permanently deletes <span class="mono">${esc(full)}</span>${tr.dataset.dir === '1' ? ' and everything in it' : ''}.`, { danger: true, ok: 'Delete' })) return;
+      try { await api('DELETE', `servers/${id}/file?path=${encodeURIComponent(full)}`); loadFiles(); } catch (err) { toast(err.message, 'err'); }
+      return;
+    }
+    if (tr.dataset.dir === '1') { S.filePath = full; loadFiles(); return; }
+    try { editFile(full, (await api('GET', `servers/${id}/file?path=${encodeURIComponent(full)}`)).content); } catch (err) { toast(err.message, 'err'); }
+  }));
+}
+function editFile(p, content) {
+  const id = S.route.id;
+  const m = modal(`
+    <div class="modal-head"><h2 class="mono" style="font-size:15px">${esc(p)}</h2><button class="icon-btn" data-close>${ICON.x}</button></div>
+    <div class="modal-body" style="padding:16px"><textarea class="input" id="edText" rows="24" spellcheck="false">${esc(content)}</textarea>
+      ${/server\.properties$/.test(p) ? '<p class="faint" style="font-size:12px;margin:10px 0 0">Settings that Blockyard manages (game mode, difficulty, MOTD and others) are rewritten from the Settings tab on every restart. Change those there instead.</p>' : ''}</div>
+    <div class="modal-foot"><span class="faint" style="font-size:12px">Ctrl/⌘ + S to save</span><div style="display:flex;gap:10px"><button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" id="edSave">Save file</button></div></div>`, { wide: true });
+  const ta = $('#edText', m.el);
+  const save = async () => {
+    try { await api('PUT', `servers/${id}/file?path=${encodeURIComponent(p)}`, ta.value, { raw: true }); toast('File saved'); m.close(); if ($('#fBody')) loadFiles(); } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#edSave', m.el).addEventListener('click', save);
+  ta.addEventListener('keydown', e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); save(); }
+    if (e.key === 'Tab') { e.preventDefault(); const i = ta.selectionStart; ta.setRangeText('  ', i, ta.selectionEnd, 'end'); }
+  });
+  ta.focus();
+}
+
+// ---------------------------------------------------------------- backups tab
+function tabBackups() {
+  const s = server(S.route.id);
+  $('#tabBody').innerHTML = `
+    <div class="card">
+      <div class="card-head"><div><h3>Backups</h3><div class="faint" style="font-size:12px;margin-top:2px">Saves your worlds, configs, plugins and mods. Server software is downloaded again when needed.</div></div>
+        <button class="btn btn-primary" id="bNew">Create backup</button></div>
+      <table class="table"><thead><tr><th>Backup</th><th class="hide-sm">Size</th><th></th></tr></thead><tbody id="bBody"><tr><td colspan="3" class="muted">Loading…</td></tr></tbody></table>
+    </div>`;
+  $('#bNew').addEventListener('click', async () => {
+    try { await api('POST', `servers/${s.id}/backups`); toast('Backup started'); refresh(); pollBackups(); } catch (e) { toast(e.message, 'err'); }
+  });
+  loadBackups();
+}
+function pollBackups() {
+  const id = S.route.id;
+  const t = setInterval(async () => {
+    const s = server(id);
+    if (!s || S.route.tab !== 'backups') return clearInterval(t);
+    if (!['backing-up', 'restoring'].includes(s.status)) { clearInterval(t); loadBackups(); if (s.error) toast(s.error, 'err'); else toast('Done'); }
+  }, 1500);
+}
+async function loadBackups() {
+  const s = server(S.route.id);
+  let list;
+  try { list = await api('GET', `servers/${s.id}/backups`); } catch (e) { toast(e.message, 'err'); return; }
+  const body = $('#bBody');
+  if (!body) return;
+  body.innerHTML = list.length ? list.map(b => `
+    <tr data-b="${esc(b.name)}"><td><b>${fmtDate(b.created)}</b>${/before-restore/.test(b.name) ? ' <span class="badge badge-soft">auto · before restore</span>' : ''}<div class="faint mono" style="font-size:12px">${esc(b.name)}</div></td>
+      <td class="muted hide-sm">${fmtBytes(b.size)}</td>
+      <td class="actions"><a class="btn btn-sm btn-ghost" href="api/servers/${s.id}/backups/${encodeURIComponent(b.name)}" download>Download</a>
+        <button class="btn btn-sm btn-restart" data-restore>Restore</button>
+        <button class="btn btn-sm btn-ghost" data-del>Delete</button></td></tr>`).join('')
+    : '<tr><td colspan="3" class="muted">No backups yet. Create one before big changes, like updating or switching software.</td></tr>';
+  $$('tr[data-b]', body).forEach(tr => {
+    const name = tr.dataset.b;
+    $('[data-restore]', tr).addEventListener('click', async () => {
+      if (!await confirmDialog('Restore this backup?', 'The server will stop, and its current world and settings will be replaced with this backup. A safety backup of the current state is made first.', { ok: 'Restore' })) return;
+      try { await api('POST', `servers/${s.id}/backups/${encodeURIComponent(name)}/restore`); toast('Restore started'); refresh(); pollBackups(); } catch (e) { toast(e.message, 'err'); }
+    });
+    $('[data-del]', tr).addEventListener('click', async () => {
+      if (!await confirmDialog('Delete backup?', 'This backup will be permanently deleted.', { danger: true, ok: 'Delete' })) return;
+      try { await api('DELETE', `servers/${s.id}/backups/${encodeURIComponent(name)}`); loadBackups(); } catch (e) { toast(e.message, 'err'); }
+    });
+  });
+}
+
+// ---------------------------------------------------------------- create wizard
+function openCreate() {
+  const arm = S.system && S.system.arch !== 'x64';
+  const availMb = S.system ? S.system.mem.available / 1048576 : 4096;
+  const w = { step: 1, edition: 'java', type: 'PAPER', name: '', version: 'LATEST', memory: Math.max(1024, Math.min(4096, Math.floor(availMb * 0.6 / 256) * 256)), crossplay: true, gamemode: 'survival', difficulty: 'easy' };
+  const m = modal('<div id="wiz"></div>', { wide: true });
+  const root = $('#wiz', m.el);
+  function draw() {
+    const stepper = `<div class="steps"><span class="${w.step === 1 ? 'on' : ''}">1 · Edition</span><span>›</span><span class="${w.step === 2 ? 'on' : ''}">2 · Configure</span></div>`;
+    if (w.step === 1) {
+      root.innerHTML = `
+        <div class="modal-head"><div><h2>Create a server</h2>${stepper}</div><button class="icon-btn" data-x>${ICON.x}</button></div>
+        <div class="modal-body"><div class="choice-grid">
+          <button class="choice ${w.edition === 'java' ? 'selected' : ''}" data-ed="java">
+            <div class="ed-icon java">J</div><b>Java Edition</b><p>For PC, Mac and Linux players. Supports plugins and mods with Paper, Fabric and Forge. Add crossplay to let Bedrock players join too.</p>
+            <span class="tag badge badge-x">Recommended</span></button>
+          <button class="choice ${w.edition === 'bedrock' ? 'selected' : ''}" data-ed="bedrock">
+            <div class="ed-icon bedrock">B</div><b>Bedrock Edition</b><p>The official Bedrock server, for phones, tablets, Xbox, PlayStation, Switch and Windows players.</p>
+            ${arm ? '<span class="tag badge badge-soft">Emulated on ARM</span>' : ''}</button>
+        </div>
+        ${arm ? '<div class="notice info" style="margin:18px 0 0"><span class="grow">Your Umbrel has an ARM processor. The official Bedrock server only runs through an emulator here, which is slower. A Java server with crossplay gives Bedrock players a smoother game.</span></div>' : ''}
+        </div>
+        <div class="modal-foot"><span></span><button class="btn btn-primary" data-next>Continue</button></div>`;
+      $$('[data-ed]', root).forEach(b => b.addEventListener('click', () => { w.edition = b.dataset.ed; draw(); }));
+      $('[data-next]', root).addEventListener('click', () => { w.step = 2; draw(); });
+    } else {
+      const java = w.edition === 'java';
+      root.innerHTML = `
+        <div class="modal-head"><div><h2>${java ? 'Java' : 'Bedrock'} server</h2>${stepper}</div><button class="icon-btn" data-x>${ICON.x}</button></div>
+        <div class="modal-body">
+          <div class="form-grid">
+            <div class="field full"><label>Server name</label><input class="input" id="wName" maxlength="40" placeholder="${java ? 'Survival World' : 'Bedrock World'}" value="${esc(w.name)}"></div>
+            ${java ? `<div class="field full"><label>Software</label><div class="choice-grid three">${Object.entries(TYPES).map(([k, t]) => `
+              <button class="choice choice-sm ${w.type === k ? 'selected' : ''}" data-type="${k}"><b>${t.name}${t.rec ? ' <span class="badge badge-x" style="margin-left:4px">Best</span>' : ''}</b><p>${t.desc}</p></button>`).join('')}</div></div>` : ''}
+            <div class="field"><label>Version</label><input class="input" id="wVer" list="verList" value="${esc(w.version)}">${versionList(w.edition)}<span class="hint">LATEST is the newest release.</span></div>
+            ${java ? `<div class="field"><label>Memory (RAM)</label><div class="range-wrap"><input type="range" id="wMem" min="512" max="${memMaxMb()}" step="256" value="${w.memory}"><output>${fmtMem(w.memory)}</output></div><span class="hint">${S.system ? fmtBytes(S.system.mem.available) : '?'} free right now. 2 GB is plenty for a few friends.</span></div>` : '<div></div>'}
+            <div class="field"><label>Game mode</label>${sel('wGm', w.gamemode, [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure']])}</div>
+            <div class="field"><label>Difficulty</label>${sel('wDiff', w.difficulty, [['peaceful', 'Peaceful'], ['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])}</div>
+            ${java ? `<div class="field full">${CROSSPLAY.includes(w.type)
+              ? toggle('wCross', w.crossplay, 'Bedrock crossplay', 'Installs Geyser and Floodgate, so phone, console and Windows players can join this Java server.')
+              : '<div class="toggle-row"><div><b>Bedrock crossplay</b><span>Available with Paper, Purpur or Fabric.</span></div></div>'}</div>` : ''}
+          </div>
+          <p class="faint" style="font-size:12px;margin:18px 0 0">By creating a server you agree to the <a href="https://www.minecraft.net/eula" target="_blank" rel="noopener" style="text-decoration:underline">Minecraft EULA</a>. The first start downloads the server, which can take a few minutes.</p>
+        </div>
+        <div class="modal-foot"><button class="btn btn-ghost" data-back>Back</button><button class="btn btn-primary" data-create>Create &amp; start</button></div>`;
+      const sync = () => {
+        w.name = $('#wName', root).value;
+        w.version = $('#wVer', root).value;
+        w.gamemode = $('[name=wGm]', root).value;
+        w.difficulty = $('[name=wDiff]', root).value;
+        const mem = $('#wMem', root); if (mem) w.memory = +mem.value;
+        const cx = $('[name=wCross]', root); if (cx) w.crossplay = cx.checked;
+      };
+      $$('[data-type]', root).forEach(b => b.addEventListener('click', () => { sync(); w.type = b.dataset.type; draw(); }));
+      const mem = $('#wMem', root);
+      if (mem) mem.addEventListener('input', () => { mem.nextElementSibling.textContent = fmtMem(+mem.value); });
+      $('[data-back]', root).addEventListener('click', () => { sync(); w.step = 1; draw(); });
+      $('[data-create]', root).addEventListener('click', async e => {
+        sync();
+        e.target.disabled = true;
+        e.target.innerHTML = '<span class="spinner"></span> Creating…';
+        try {
+          const s = await api('POST', 'servers', {
+            name: w.name, edition: w.edition, type: w.type, version: w.version || 'LATEST', memory: w.memory,
+            crossplay: java && CROSSPLAY.includes(w.type) && w.crossplay,
+            settings: { gamemode: w.gamemode, difficulty: w.difficulty },
+          });
+          m.close();
+          toast(`${s.name} created. Installing now…`);
+          await refresh();
+          location.hash = `#/s/${s.id}/console`;
+        } catch (err) { toast(err.message, 'err'); e.target.disabled = false; e.target.textContent = 'Create & start'; }
+      });
+      setTimeout(() => $('#wName', root).focus(), 50);
+    }
+    $('[data-x]', root).addEventListener('click', m.close);
+  }
+  draw();
+}
+
+// ---------------------------------------------------------------- boot
+$('#newServerBtn').addEventListener('click', openCreate);
+$('#menuBtn').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+window.addEventListener('hashchange', onRoute);
+refresh().then(onRoute);
+setInterval(refresh, 3000);

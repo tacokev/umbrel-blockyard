@@ -1,0 +1,862 @@
+'use strict';
+// Blockyard: a zero-dependency Minecraft server panel for umbrelOS.
+// Each game server runs as its own Docker container (itzg/minecraft-server or
+// itzg/minecraft-bedrock-server), managed through the Docker Engine API.
+
+const http = require('http');
+const fs = require('fs');
+const fsp = fs.promises;
+const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
+const os = require('os');
+
+const PORT = +process.env.PORT || 3000;
+const DATA = process.env.DATA_DIR || '/data';
+const HOST_DATA = process.env.HOST_DATA_DIR || DATA; // same folder, as the Docker host sees it
+const SOCK = process.env.DOCKER_SOCK || '/var/run/docker.sock';
+const TZ = process.env.TZ || 'UTC';
+const PUBLIC = path.join(__dirname, 'public');
+const SERVERS_DIR = path.join(DATA, 'servers');
+const BACKUPS_DIR = path.join(DATA, 'backups');
+const CONFIG = path.join(DATA, 'config.json');
+const PREFIX = 'blockyard-';
+const IMAGES = { java: 'itzg/minecraft-server', bedrock: 'itzg/minecraft-bedrock-server' };
+const JAVA_TYPES = ['PAPER', 'VANILLA', 'FABRIC', 'PURPUR', 'FORGE'];
+const CROSSPLAY_TYPES = ['PAPER', 'PURPUR', 'FABRIC'];
+const BACKUP_EXCLUDE_DIRS = new Set(['libraries', 'versions', 'cache', '.cache', 'logs', 'crash-reports', 'debug', '.fabric', 'bundler']);
+
+// ---------------------------------------------------------------- utilities
+function httpErr(status, msg) { const e = new Error(msg); e.status = status; return e; }
+function readAll(stream) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    stream.on('data', c => chunks.push(c));
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('error', reject);
+  });
+}
+const stripAnsi = s => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---------------------------------------------------------------- docker
+function dockerRaw(method, p, body) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const headers = data ? { 'Content-Type': 'application/json', 'Content-Length': data.length } : {};
+    const req = http.request({ socketPath: SOCK, path: p, method, headers }, resolve);
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+async function docker(method, p, body) {
+  const res = await dockerRaw(method, p, body);
+  const text = (await readAll(res)).toString();
+  if (res.statusCode >= 400) {
+    let msg = text;
+    try { msg = JSON.parse(text).message; } catch { /* plain text */ }
+    throw httpErr(res.statusCode === 404 ? 404 : 502, msg || `Docker error ${res.statusCode}`);
+  }
+  try { return text ? JSON.parse(text) : null; } catch { return text; }
+}
+// Non-TTY attach/exec/log streams are multiplexed: 8-byte header per frame.
+function demux(buf) {
+  if (!buf.length || buf[0] > 2 || buf[1] || buf[2] || buf[3]) return buf.toString();
+  const out = [];
+  let i = 0;
+  while (i + 8 <= buf.length) {
+    const len = buf.readUInt32BE(i + 4);
+    out.push(buf.subarray(i + 8, i + 8 + len));
+    i += 8 + len;
+  }
+  return Buffer.concat(out).toString();
+}
+async function inspect(name) {
+  try { return await docker('GET', `/containers/${name}/json`); } catch (e) { if (e.status === 404) return null; throw e; }
+}
+async function execIn(name, cmd) {
+  const ex = await docker('POST', `/containers/${name}/exec`, { AttachStdout: true, AttachStderr: true, Cmd: cmd });
+  const res = await dockerRaw('POST', `/exec/${ex.Id}/start`, { Detach: false, Tty: false });
+  return stripAnsi(demux(await readAll(res))).trim();
+}
+async function pullImage(image, onProgress) {
+  const [repo, tag = 'latest'] = image.split(':');
+  const res = await dockerRaw('POST', `/images/create?fromImage=${encodeURIComponent(repo)}&tag=${encodeURIComponent(tag)}`);
+  if (res.statusCode >= 400) throw httpErr(502, (await readAll(res)).toString() || 'Image pull failed');
+  await new Promise((resolve, reject) => {
+    let pending = '', error = null;
+    const layers = {};
+    res.on('data', chunk => {
+      pending += chunk.toString();
+      const lines = pending.split('\n');
+      pending = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          const ev = JSON.parse(line);
+          if (ev.error) error = ev.error;
+          if (ev.id && ev.progressDetail && ev.progressDetail.total) layers[ev.id] = ev.progressDetail;
+          const vals = Object.values(layers);
+          const total = vals.reduce((a, l) => a + (l.total || 0), 0);
+          const cur = vals.reduce((a, l) => a + (l.current || 0), 0);
+          onProgress && onProgress(total ? `Downloading server image… ${Math.min(99, Math.round(cur / total * 100))}%` : `Downloading server image… ${ev.status || ''}`);
+        } catch { /* partial line */ }
+      }
+    });
+    res.on('end', () => error ? reject(httpErr(502, error)) : resolve());
+    res.on('error', reject);
+  });
+}
+
+// ---------------------------------------------------------------- config store
+let store = { servers: [] };
+let saveChain = Promise.resolve();
+function loadStore() {
+  try { store = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch { store = { servers: [] }; }
+  if (!Array.isArray(store.servers)) store.servers = [];
+}
+function saveStore() {
+  saveChain = saveChain.then(async () => {
+    const tmp = CONFIG + '.tmp';
+    await fsp.writeFile(tmp, JSON.stringify(store, null, 2));
+    await fsp.rename(tmp, CONFIG);
+  }).catch(e => console.error('save failed', e));
+  return saveChain;
+}
+function getServer(id) {
+  const s = store.servers.find(x => x.id === id);
+  if (!s) throw httpErr(404, 'Server not found');
+  return s;
+}
+const cname = s => PREFIX + s.id;
+const serverDir = s => path.join(SERVERS_DIR, s.id);
+
+function defaultSettings(edition) {
+  return {
+    motd: edition === 'java' ? 'A Blockyard Minecraft server' : 'Blockyard Bedrock server',
+    gamemode: 'survival', difficulty: 'easy', maxPlayers: edition === 'java' ? 20 : 10,
+    onlineMode: true, whitelist: false, viewDistance: 10, seed: '', levelType: 'normal',
+    pvp: true, allowFlight: false, hardcore: false, spawnProtection: 16, allowCheats: false,
+  };
+}
+function cleanSettings(input, prev) {
+  const out = Object.assign({}, prev);
+  const str = (v, max) => String(v == null ? '' : v).replace(/[\r\n]/g, ' ').slice(0, max);
+  const int = (v, lo, hi, d) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+  const pick = (v, list, d) => list.includes(v) ? v : d;
+  if ('motd' in input) out.motd = str(input.motd, 120);
+  if ('seed' in input) out.seed = str(input.seed, 64);
+  if ('gamemode' in input) out.gamemode = pick(input.gamemode, ['survival', 'creative', 'adventure', 'spectator'], out.gamemode);
+  if ('difficulty' in input) out.difficulty = pick(input.difficulty, ['peaceful', 'easy', 'normal', 'hard'], out.difficulty);
+  if ('levelType' in input) out.levelType = pick(input.levelType, ['normal', 'flat', 'amplified', 'large_biomes'], out.levelType);
+  if ('maxPlayers' in input) out.maxPlayers = int(input.maxPlayers, 1, 500, out.maxPlayers);
+  if ('viewDistance' in input) out.viewDistance = int(input.viewDistance, 3, 32, out.viewDistance);
+  if ('spawnProtection' in input) out.spawnProtection = int(input.spawnProtection, 0, 256, out.spawnProtection);
+  for (const k of ['onlineMode', 'whitelist', 'pvp', 'allowFlight', 'hardcore', 'allowCheats']) if (k in input) out[k] = !!input[k];
+  return out;
+}
+
+function usedPorts(exceptId) {
+  const tcp = new Set(), udp = new Set();
+  for (const s of store.servers) {
+    if (s.id === exceptId) continue;
+    if (s.edition === 'java') tcp.add(s.port); else udp.add(s.port);
+    if (s.bedrockPort) udp.add(s.bedrockPort);
+  }
+  return { tcp, udp };
+}
+function nextPort(set, base) { let p = base; while (set.has(p)) p++; return p; }
+function validPort(p) { return Number.isInteger(p) && p >= 1024 && p <= 65535; }
+
+// ---------------------------------------------------------------- container spec
+function javaImageTag(version) {
+  const m = /^1\.(\d+)(?:\.(\d+))?/.exec(version || '');
+  if (!m) return 'latest';
+  const minor = +m[1], patch = +(m[2] || 0);
+  if (minor <= 16) return 'java8';
+  if (minor < 20 || (minor === 20 && patch < 5)) return 'java17';
+  return 'latest';
+}
+function imageFor(s) {
+  return s.edition === 'java' ? `${IMAGES.java}:${javaImageTag(s.version)}` : `${IMAGES.bedrock}:latest`;
+}
+function buildSpec(s) {
+  const st = s.settings;
+  let env, ports = {}, bindings = {};
+  if (s.edition === 'java') {
+    env = {
+      EULA: 'TRUE', TYPE: s.type, VERSION: s.version || 'LATEST', MEMORY: `${s.memory}M`, TZ,
+      ENABLE_RCON: 'true', CREATE_CONSOLE_IN_PIPE: 'true', USE_AIKAR_FLAGS: 'true',
+      MOTD: st.motd, MODE: st.gamemode, DIFFICULTY: st.difficulty, MAX_PLAYERS: st.maxPlayers,
+      PVP: st.pvp, ONLINE_MODE: st.onlineMode, VIEW_DISTANCE: st.viewDistance, ALLOW_FLIGHT: st.allowFlight,
+      HARDCORE: st.hardcore, SPAWN_PROTECTION: st.spawnProtection, ENABLE_WHITELIST: st.whitelist,
+      LEVEL_TYPE: `minecraft:${st.levelType}`, SEED: st.seed || undefined,
+    };
+    if (s.crossplay && CROSSPLAY_TYPES.includes(s.type)) {
+      env.MODRINTH_PROJECTS = s.type === 'FABRIC' ? 'fabric-api,geyser,floodgate' : 'geyser,floodgate';
+      ports['19132/udp'] = {};
+      bindings['19132/udp'] = [{ HostPort: String(s.bedrockPort) }];
+    }
+    ports['25565/tcp'] = {};
+    bindings['25565/tcp'] = [{ HostPort: String(s.port) }];
+  } else {
+    env = {
+      EULA: 'TRUE', VERSION: s.version || 'LATEST', TZ,
+      SERVER_NAME: st.motd, GAMEMODE: st.gamemode, DIFFICULTY: st.difficulty, MAX_PLAYERS: st.maxPlayers,
+      ONLINE_MODE: st.onlineMode, VIEW_DISTANCE: st.viewDistance, ALLOW_CHEATS: st.allowCheats,
+      ALLOW_LIST: st.whitelist, LEVEL_TYPE: st.levelType === 'flat' ? 'FLAT' : 'DEFAULT', LEVEL_SEED: st.seed || undefined,
+    };
+    ports['19132/udp'] = {};
+    bindings['19132/udp'] = [{ HostPort: String(s.port) }];
+  }
+  return {
+    Image: imageFor(s),
+    Env: Object.entries(env).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => `${k}=${v}`),
+    Tty: true, OpenStdin: true,
+    ExposedPorts: ports,
+    Labels: { 'blockyard.server': s.id },
+    HostConfig: {
+      Binds: [`${HOST_DATA}/servers/${s.id}:/data`],
+      PortBindings: bindings,
+      RestartPolicy: { Name: s.autostart === false ? 'no' : 'unless-stopped' },
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
+    },
+  };
+}
+
+// ---------------------------------------------------------------- lifecycle
+const busy = new Map();   // id -> { state, message }
+const errors = new Map(); // id -> last error message
+
+async function ensureImage(s) {
+  const image = imageFor(s);
+  try { await docker('GET', `/images/${image}/json`); return; } catch (e) { if (e.status !== 404) throw e; }
+  await pullImage(image, msg => busy.set(s.id, { state: 'installing', message: msg }));
+}
+const specHash = spec => crypto.createHash('sha1').update(JSON.stringify(spec)).digest('hex');
+async function ensureContainer(s) {
+  const spec = buildSpec(s);
+  const hash = specHash(spec);
+  spec.Labels['blockyard.hash'] = hash;
+  let info = await inspect(cname(s));
+  if (info && info.Config.Labels && info.Config.Labels['blockyard.hash'] === hash) return info;
+  if (info) {
+    if (info.State.Running) await docker('POST', `/containers/${cname(s)}/stop?t=60`).catch(() => {});
+    await docker('DELETE', `/containers/${cname(s)}?force=true`);
+  }
+  await fsp.mkdir(serverDir(s), { recursive: true });
+  await docker('POST', `/containers/create?name=${cname(s)}`, spec);
+  return inspect(cname(s));
+}
+async function startServer(s) {
+  await ensureImage(s);
+  const info = await ensureContainer(s);
+  if (!info.State.Running) await docker('POST', `/containers/${cname(s)}/start`);
+}
+async function stopServer(s) {
+  const info = await inspect(cname(s));
+  if (info && info.State.Running) await docker('POST', `/containers/${cname(s)}/stop?t=60`);
+}
+function runBusy(s, state, message, fn) {
+  if (busy.has(s.id)) throw httpErr(409, `Server is busy (${busy.get(s.id).state})`);
+  busy.set(s.id, { state, message });
+  errors.delete(s.id);
+  (async () => {
+    try { await fn(); } catch (e) { console.error(`[${s.id}] ${state} failed:`, e.message); errors.set(s.id, e.message); } finally { busy.delete(s.id); }
+  })();
+}
+
+async function statusOf(s) {
+  const b = busy.get(s.id);
+  const info = await inspect(cname(s)).catch(() => null);
+  let status = 'offline', startedAt = null;
+  if (info) {
+    const st = info.State;
+    if (st.Running) {
+      startedAt = st.StartedAt;
+      const health = st.Health && st.Health.Status;
+      status = st.Restarting ? 'starting' : health === 'starting' ? 'starting' : 'online';
+    } else if (st.Restarting) status = 'starting';
+    else if (st.ExitCode && st.ExitCode !== 0 && st.ExitCode !== 143 && st.ExitCode !== 137) status = 'crashed';
+  }
+  // Settings are applied by recreating the container, so a running container
+  // whose spec no longer matches the saved settings needs a restart.
+  const needsRestart = !!(info && info.State.Running && (info.Config.Labels || {})['blockyard.hash'] !== specHash(buildSpec(s)));
+  return { status: b ? b.state : status, running: !!(info && info.State.Running), statusDetail: b ? b.message : null, error: errors.get(s.id) || null, startedAt, exists: !!info, needsRestart };
+}
+
+// ---------------------------------------------------------------- stats & players
+const statsCache = new Map();
+async function containerStats(s) {
+  const hit = statsCache.get(s.id);
+  if (hit && Date.now() - hit.t < 2500) return hit.v;
+  const st = await docker('GET', `/containers/${cname(s)}/stats?stream=false`);
+  const cpuDelta = st.cpu_stats.cpu_usage.total_usage - (st.precpu_stats.cpu_usage ? st.precpu_stats.cpu_usage.total_usage : 0);
+  const sysDelta = (st.cpu_stats.system_cpu_usage || 0) - (st.precpu_stats.system_cpu_usage || 0);
+  const ms = st.memory_stats || {};
+  const cache = ms.stats ? (ms.stats.inactive_file || ms.stats.total_inactive_file || ms.stats.cache || 0) : 0;
+  const v = { cpu: sysDelta > 0 ? Math.max(0, cpuDelta / sysDelta * 100) : 0, mem: Math.max(0, (ms.usage || 0) - cache) };
+  statsCache.set(s.id, { t: Date.now(), v });
+  return v;
+}
+async function onlinePlayers(s, info) {
+  if (!info || !info.State.Running) return [];
+  const since = Math.floor(new Date(info.State.StartedAt).getTime() / 1000);
+  const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}&tail=20000`);
+  const text = stripAnsi((await readAll(res)).toString());
+  const online = new Set();
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    let m;
+    if ((m = /\]: (\S+) joined the game$/.exec(line)) || (m = /Player connected: ([^,]+),/.exec(line))) online.add(m[1]);
+    else if ((m = /\]: (\S+) left the game$/.exec(line)) || (m = /Player disconnected: ([^,]+),/.exec(line))) online.delete(m[1]);
+  }
+  return [...online];
+}
+const diskCache = new Map();
+async function dirSize(dir) {
+  let total = 0;
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of entries) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) total += await dirSize(p);
+    else if (e.isFile()) { try { total += (await fsp.stat(p)).size; } catch { /* vanished */ } }
+  }
+  return total;
+}
+async function cachedDirSize(key, dir) {
+  const hit = diskCache.get(key);
+  if (hit && Date.now() - hit.t < 60000) return hit.v;
+  const v = await dirSize(dir);
+  diskCache.set(key, { t: Date.now(), v });
+  return v;
+}
+
+let lastCpu = null;
+async function hostCpu() {
+  const line = (await fsp.readFile('/proc/stat', 'utf8')).split('\n')[0].trim().split(/\s+/).slice(1).map(Number);
+  const idle = line[3] + (line[4] || 0), total = line.reduce((a, b) => a + b, 0);
+  let pct = 0;
+  if (lastCpu && total > lastCpu.total) pct = (1 - (idle - lastCpu.idle) / (total - lastCpu.total)) * 100;
+  lastCpu = { idle, total };
+  return Math.max(0, Math.min(100, pct));
+}
+async function hostMem() {
+  const txt = await fsp.readFile('/proc/meminfo', 'utf8');
+  const get = k => { const m = new RegExp(`^${k}:\\s+(\\d+)`, 'm').exec(txt); return m ? +m[1] * 1024 : 0; };
+  return { total: get('MemTotal'), available: get('MemAvailable') };
+}
+
+// The panel runs on a bridge network, so ask a throwaway host-network container
+// for the Umbrel's real LAN and Tailscale addresses (to show players).
+const hostAddrs = { lan: null, tailscale: null };
+async function detectHostAddrs() {
+  const name = PREFIX + 'netprobe';
+  try {
+    const self = await docker('GET', `/containers/${os.hostname()}/json`);
+    await docker('DELETE', `/containers/${name}?force=true`).catch(() => {});
+    await docker('POST', `/containers/create?name=${name}`, {
+      Image: self.Config.Image,
+      Cmd: ['node', '-e', 'process.stdout.write(JSON.stringify(require("os").networkInterfaces()))'],
+      HostConfig: { NetworkMode: 'host' },
+    });
+    await docker('POST', `/containers/${name}/start`);
+    await docker('POST', `/containers/${name}/wait`);
+    const out = demux(await readAll(await dockerRaw('GET', `/containers/${name}/logs?stdout=1`)));
+    for (const [ifname, list] of Object.entries(JSON.parse(out))) {
+      for (const a of list) {
+        if ((a.family !== 'IPv4' && a.family !== 4) || a.internal) continue;
+        if (/^(tailscale|ts)/.test(ifname)) hostAddrs.tailscale = hostAddrs.tailscale || a.address;
+        else if (/^(eth|en|wlan|wl)/.test(ifname)) hostAddrs.lan = hostAddrs.lan || a.address;
+      }
+    }
+  } catch (e) {
+    console.error('Could not detect host addresses:', e.message);
+  } finally {
+    await docker('DELETE', `/containers/${name}?force=true`).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------- tar backups
+function tarHeader(name, size, type, mtime) {
+  const h = Buffer.alloc(512);
+  const oct = (n, len) => n.toString(8).padStart(len, '0') + '\0';
+  h.write(name, 0, 100, 'utf8');
+  h.write(oct(type === '5' ? 0o755 : 0o644, 7), 100);
+  h.write(oct(0, 7), 108);
+  h.write(oct(0, 7), 116);
+  h.write(oct(size, 11), 124);
+  h.write(oct(Math.floor(mtime), 11), 136);
+  h.fill(' ', 148, 156);
+  h.write(type, 156);
+  h.write('ustar\0', 257);
+  h.write('00', 263);
+  let sum = 0;
+  for (let i = 0; i < 512; i++) sum += h[i];
+  h.write(oct(sum, 6) + ' ', 148);
+  return h;
+}
+async function tarDir(srcDir, outFile, include) {
+  const gz = zlib.createGzip({ level: 6 });
+  const out = fs.createWriteStream(outFile);
+  const done = new Promise((resolve, reject) => { out.on('finish', resolve); out.on('error', reject); gz.on('error', reject); });
+  gz.pipe(out);
+  const write = buf => new Promise(r => (gz.write(buf) ? r() : gz.once('drain', r)));
+  const entry = async (name, size, type, mtime) => {
+    if (Buffer.byteLength(name) > 99) {
+      const nb = Buffer.from(name + '\0');
+      await write(tarHeader('././@LongLink', nb.length, 'L', 0));
+      await write(Buffer.concat([nb, Buffer.alloc((512 - nb.length % 512) % 512)]));
+    }
+    await write(tarHeader(name, size, type, mtime));
+  };
+  async function walk(rel) {
+    const entries = await fsp.readdir(path.join(srcDir, rel), { withFileTypes: true });
+    for (const e of entries) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (!rel && !include(e)) continue;
+      const abs = path.join(srcDir, r);
+      if (e.isDirectory()) {
+        await entry(r + '/', 0, '5', Date.now() / 1000);
+        await walk(r);
+      } else if (e.isFile()) {
+        let data;
+        try { data = await fsp.readFile(abs); } catch { continue; }
+        const st = await fsp.stat(abs).catch(() => ({ mtimeMs: Date.now() }));
+        await entry(r, data.length, '0', st.mtimeMs / 1000);
+        await write(data);
+        const pad = (512 - data.length % 512) % 512;
+        if (pad) await write(Buffer.alloc(pad));
+      }
+    }
+  }
+  await walk('');
+  await write(Buffer.alloc(1024));
+  gz.end();
+  await done;
+}
+async function untar(file, dest) {
+  const str = (b, o, l) => b.toString('utf8', o, o + l).replace(/\0.*$/s, '');
+  let buf = Buffer.alloc(0), cur = null, longName = null;
+  const input = fs.createReadStream(file).pipe(zlib.createGunzip());
+  for await (const chunk of input) {
+    buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
+    for (;;) {
+      if (cur) {
+        if (cur.remaining > 0) {
+          if (!buf.length) break;
+          const n = Math.min(cur.remaining, buf.length);
+          cur.parts.push(buf.subarray(0, n));
+          cur.remaining -= n;
+          buf = buf.subarray(n);
+          if (cur.remaining > 0) break;
+        }
+        if (buf.length < cur.pad) break;
+        buf = buf.subarray(cur.pad);
+        const c = cur;
+        cur = null;
+        await c.done(Buffer.concat(c.parts));
+        continue;
+      }
+      if (buf.length < 512) break;
+      const h = buf.subarray(0, 512);
+      buf = buf.subarray(512);
+      if (h.every(b => b === 0)) continue;
+      let name = str(h, 0, 100);
+      const prefix = str(h, 345, 155);
+      if (prefix) name = `${prefix}/${name}`;
+      if (longName) { name = longName; longName = null; }
+      const size = parseInt(str(h, 124, 12).trim() || '0', 8) || 0;
+      const type = String.fromCharCode(h[156]);
+      const base = { remaining: size, pad: (512 - size % 512) % 512, parts: [] };
+      const target = path.resolve(dest, name);
+      const safe = target === dest || target.startsWith(dest + path.sep);
+      if (type === 'L') cur = Object.assign(base, { done: async b => { longName = b.toString().replace(/\0.*$/s, ''); } });
+      else if (type === '5') { if (safe) await fsp.mkdir(target, { recursive: true }); cur = Object.assign(base, { done: async () => {} }); }
+      else if ((type === '0' || type === '\0') && safe) cur = Object.assign(base, { done: async b => { await fsp.mkdir(path.dirname(target), { recursive: true }); await fsp.writeFile(target, b); } });
+      else cur = Object.assign(base, { done: async () => {} });
+    }
+  }
+}
+const backupInclude = e => !(e.isDirectory() && (BACKUP_EXCLUDE_DIRS.has(e.name) || e.name.startsWith('bedrock_server')))
+  && !(e.isFile() && (e.name.endsWith('.jar') || e.name.startsWith('bedrock_server') || e.name.endsWith('.zip')));
+const backupDir = s => path.join(BACKUPS_DIR, s.id);
+
+async function makeBackup(s, label) {
+  await fsp.mkdir(backupDir(s), { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const name = `${stamp}${label ? '_' + label : ''}.tar.gz`;
+  const info = await inspect(cname(s));
+  const running = info && info.State.Running;
+  if (running) {
+    if (s.edition === 'java') { await execIn(cname(s), ['rcon-cli', 'save-off']).catch(() => {}); await execIn(cname(s), ['rcon-cli', 'save-all', 'flush']).catch(() => {}); await sleep(2000); }
+    else { await execIn(cname(s), ['send-command', 'save', 'hold']).catch(() => {}); await sleep(4000); }
+  }
+  try {
+    await tarDir(serverDir(s), path.join(backupDir(s), name + '.part'), backupInclude);
+    await fsp.rename(path.join(backupDir(s), name + '.part'), path.join(backupDir(s), name));
+  } finally {
+    if (running) {
+      if (s.edition === 'java') await execIn(cname(s), ['rcon-cli', 'save-on']).catch(() => {});
+      else await execIn(cname(s), ['send-command', 'save', 'resume']).catch(() => {});
+    }
+  }
+  return name;
+}
+function backupPath(s, name) {
+  if (!/^[\w.-]+\.tar\.gz$/.test(name)) throw httpErr(400, 'Bad backup name');
+  return path.join(backupDir(s), name);
+}
+
+// ---------------------------------------------------------------- files
+function safePath(s, rel) {
+  const root = serverDir(s);
+  const p = path.resolve(root, '.' + path.posix.normalize('/' + (rel || '')));
+  if (p !== root && !p.startsWith(root + path.sep)) throw httpErr(400, 'Bad path');
+  return p;
+}
+
+// ---------------------------------------------------------------- http plumbing
+const routes = [];
+function route(method, pattern, fn) {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+  routes.push({ method, re, keys, fn });
+}
+function send(res, code, obj) {
+  const body = Buffer.from(JSON.stringify(obj));
+  res.writeHead(code, { 'Content-Type': 'application/json', 'Content-Length': body.length, 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+async function readBody(req, limit = 1 << 20) {
+  const chunks = [];
+  let n = 0;
+  for await (const c of req) { n += c.length; if (n > limit) throw httpErr(413, 'Request too large'); chunks.push(c); }
+  return Buffer.concat(chunks);
+}
+async function readJson(req) {
+  const b = await readBody(req);
+  if (!b.length) return {};
+  try { return JSON.parse(b.toString()); } catch { throw httpErr(400, 'Invalid JSON'); }
+}
+function sendFile(res, file, downloadName) {
+  return new Promise((resolve, reject) => {
+    fs.stat(file, (err, st) => {
+      if (err || !st.isFile()) return reject(httpErr(404, 'File not found'));
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream', 'Content-Length': st.size,
+        'Content-Disposition': `attachment; filename="${downloadName.replace(/["\\\r\n]/g, '_')}"`,
+      });
+      fs.createReadStream(file).on('error', reject).on('end', resolve).pipe(res);
+    });
+  });
+}
+const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
+async function serveStatic(pathname, res) {
+  const rel = pathname === '/' ? '/index.html' : pathname;
+  const file = path.resolve(PUBLIC, '.' + path.posix.normalize(rel));
+  if (!file.startsWith(PUBLIC + path.sep)) throw httpErr(404, 'Not found');
+  let data;
+  try { data = await fsp.readFile(file); } catch { data = await fsp.readFile(path.join(PUBLIC, 'index.html')); return sendRaw(res, data, MIME['.html']); }
+  sendRaw(res, data, MIME[path.extname(file)] || 'application/octet-stream');
+}
+function sendRaw(res, data, type) {
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': data.length, 'Cache-Control': 'no-cache' });
+  res.end(data);
+}
+
+async function publicServer(s) {
+  const st = await statusOf(s);
+  return Object.assign({}, s, st, { image: imageFor(s), addresses: hostAddrs });
+}
+
+// ---------------------------------------------------------------- API routes
+route('GET', '/api/system', async (req, res) => {
+  const [cpu, mem] = await Promise.all([hostCpu(), hostMem()]);
+  let disk = { total: 0, free: 0 };
+  try { const st = await fsp.statfs(DATA); disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize }; } catch { /* old node */ }
+  send(res, 200, { cpu, cpus: os.cpus().length, arch: process.arch, mem, disk, addresses: hostAddrs, version: '1.0.0' });
+});
+
+route('GET', '/api/servers', async (req, res) => {
+  send(res, 200, await Promise.all(store.servers.map(publicServer)));
+});
+
+route('POST', '/api/servers', async (req, res) => {
+  const b = await readJson(req);
+  const edition = b.edition === 'bedrock' ? 'bedrock' : 'java';
+  const name = String(b.name || '').trim().slice(0, 40) || (edition === 'java' ? 'Java Server' : 'Bedrock Server');
+  const type = edition === 'java' ? (JAVA_TYPES.includes(b.type) ? b.type : 'PAPER') : 'BEDROCK';
+  const version = String(b.version || 'LATEST').trim().slice(0, 32) || 'LATEST';
+  if (!/^[\w.\-]+$/.test(version)) throw httpErr(400, 'Version can only contain letters, numbers, dots and dashes');
+  const memory = Math.max(512, Math.min(32768, parseInt(b.memory, 10) || 2048));
+  const used = usedPorts();
+  const crossplay = edition === 'java' && !!b.crossplay && CROSSPLAY_TYPES.includes(type);
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'server';
+  const s = {
+    id: `${slug}-${crypto.randomBytes(2).toString('hex')}`,
+    name, edition, type, version, memory, crossplay,
+    port: edition === 'java' ? nextPort(used.tcp, 25580) : nextPort(used.udp, 19140),
+    bedrockPort: crossplay ? nextPort(used.udp, 19140) : null,
+    autostart: true,
+    settings: cleanSettings(b.settings || {}, defaultSettings(edition)),
+    createdAt: new Date().toISOString(),
+  };
+  store.servers.push(s);
+  await saveStore();
+  runBusy(s, 'installing', 'Preparing…', () => startServer(s));
+  send(res, 201, await publicServer(s));
+});
+
+route('GET', '/api/servers/:id', async (req, res, p) => send(res, 200, await publicServer(getServer(p.id))));
+
+route('PATCH', '/api/servers/:id', async (req, res, p) => {
+  const s = getServer(p.id);
+  const b = await readJson(req);
+  if ('name' in b) s.name = String(b.name).trim().slice(0, 40) || s.name;
+  if ('memory' in b) s.memory = Math.max(512, Math.min(32768, parseInt(b.memory, 10) || s.memory));
+  if ('version' in b) {
+    const v = String(b.version).trim() || 'LATEST';
+    if (!/^[\w.\-]+$/.test(v)) throw httpErr(400, 'Invalid version');
+    s.version = v;
+  }
+  if ('type' in b && s.edition === 'java' && JAVA_TYPES.includes(b.type)) s.type = b.type;
+  if ('autostart' in b) s.autostart = !!b.autostart;
+  const used = usedPorts(s.id);
+  if ('port' in b) {
+    const port = parseInt(b.port, 10);
+    if (!validPort(port)) throw httpErr(400, 'Port must be between 1024 and 65535');
+    if ((s.edition === 'java' ? used.tcp : used.udp).has(port)) throw httpErr(400, 'Another Blockyard server already uses that port');
+    s.port = port;
+  }
+  if ('crossplay' in b) s.crossplay = s.edition === 'java' && !!b.crossplay && CROSSPLAY_TYPES.includes(s.type);
+  if (s.edition === 'java' && !CROSSPLAY_TYPES.includes(s.type)) s.crossplay = false;
+  if (s.crossplay) {
+    if ('bedrockPort' in b) {
+      const bp = parseInt(b.bedrockPort, 10);
+      if (!validPort(bp)) throw httpErr(400, 'Bedrock port must be between 1024 and 65535');
+      if (used.udp.has(bp)) throw httpErr(400, 'Another Blockyard server already uses that Bedrock port');
+      s.bedrockPort = bp;
+    }
+    if (!s.bedrockPort) s.bedrockPort = nextPort(used.udp, 19140);
+  } else s.bedrockPort = null;
+  if (b.settings) s.settings = cleanSettings(b.settings, s.settings);
+  await saveStore();
+  send(res, 200, await publicServer(s));
+});
+
+route('DELETE', '/api/servers/:id', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  if (busy.has(s.id)) throw httpErr(409, 'Server is busy');
+  await docker('DELETE', `/containers/${cname(s)}?force=true`).catch(e => { if (e.status !== 404) throw e; });
+  if (url.searchParams.get('files') === '1') {
+    await fsp.rm(serverDir(s), { recursive: true, force: true });
+    await fsp.rm(backupDir(s), { recursive: true, force: true });
+  }
+  store.servers = store.servers.filter(x => x.id !== s.id);
+  await saveStore();
+  send(res, 200, { ok: true });
+});
+
+route('POST', '/api/servers/:id/power', async (req, res, p) => {
+  const s = getServer(p.id);
+  const { action } = await readJson(req);
+  if (action === 'start') runBusy(s, 'starting', 'Starting…', () => startServer(s));
+  else if (action === 'stop') runBusy(s, 'stopping', 'Saving world and stopping…', () => stopServer(s));
+  else if (action === 'restart') runBusy(s, 'restarting', 'Restarting…', async () => { await stopServer(s); await startServer(s); });
+  else if (action === 'kill') {
+    busy.delete(s.id);
+    await docker('POST', `/containers/${cname(s)}/kill`).catch(e => { if (e.status !== 404 && !/not running/i.test(e.message)) throw e; });
+  } else throw httpErr(400, 'Unknown action');
+  send(res, 202, { ok: true });
+});
+
+route('POST', '/api/servers/:id/command', async (req, res, p) => {
+  const s = getServer(p.id);
+  const command = String((await readJson(req)).command || '').replace(/^\//, '').trim();
+  if (!command) throw httpErr(400, 'Command is empty');
+  if (command.length > 1000 || /[\r\n]/.test(command)) throw httpErr(400, 'Invalid command');
+  const info = await inspect(cname(s));
+  if (!info || !info.State.Running) throw httpErr(409, 'Server is not running');
+  const output = s.edition === 'java'
+    ? await execIn(cname(s), ['rcon-cli', command])
+    : await execIn(cname(s), ['send-command', ...command.split(/\s+/)]);
+  send(res, 200, { output });
+});
+
+route('GET', '/api/servers/:id/console', async (req, res, p) => {
+  const s = getServer(p.id);
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  const emit = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  const info = await inspect(cname(s));
+  if (!info) { emit('line', '[Blockyard] This server has not been started yet. Press Start to install and launch it.'); emit('end', {}); return res.end(); }
+  const tty = info.Config.Tty;
+  const logs = await dockerRaw('GET', `/containers/${cname(s)}/logs?follow=1&stdout=1&stderr=1&tail=400`);
+  let pending = '';
+  const ping = setInterval(() => res.write(': ping\n\n'), 20000);
+  logs.on('data', chunk => {
+    pending += tty ? chunk.toString() : demux(chunk);
+    const lines = pending.split(/\r?\n/);
+    pending = lines.pop();
+    for (const l of lines) emit('line', stripAnsi(l).replace(/\r/g, ''));
+  });
+  const finish = () => { clearInterval(ping); if (pending) emit('line', stripAnsi(pending)); emit('end', {}); res.end(); };
+  logs.on('end', finish);
+  logs.on('error', finish);
+  req.on('close', () => { clearInterval(ping); logs.destroy(); });
+});
+
+route('GET', '/api/servers/:id/stats', async (req, res, p) => {
+  const s = getServer(p.id);
+  const info = await inspect(cname(s)).catch(() => null);
+  const running = !!(info && info.State.Running);
+  const [stats, players, disk] = await Promise.all([
+    running ? containerStats(s).catch(() => null) : null,
+    running ? onlinePlayers(s, info).catch(() => []) : [],
+    cachedDirSize(s.id, serverDir(s)),
+  ]);
+  send(res, 200, {
+    running, cpu: stats ? stats.cpu : 0, mem: stats ? stats.mem : 0,
+    memLimit: s.edition === 'java' ? s.memory * 1024 * 1024 : null,
+    players, maxPlayers: s.settings.maxPlayers, disk,
+    startedAt: running ? info.State.StartedAt : null,
+  });
+});
+
+// files
+route('GET', '/api/servers/:id/files', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  const dir = safePath(s, url.searchParams.get('path'));
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { entries = []; }
+  const out = await Promise.all(entries.map(async e => {
+    const st = await fsp.stat(path.join(dir, e.name)).catch(() => null);
+    return { name: e.name, dir: e.isDirectory(), size: st ? st.size : 0, modified: st ? st.mtimeMs : 0 };
+  }));
+  out.sort((a, b) => (b.dir - a.dir) || a.name.localeCompare(b.name));
+  send(res, 200, out);
+});
+route('GET', '/api/servers/:id/file', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  const file = safePath(s, url.searchParams.get('path'));
+  if (url.searchParams.get('download') === '1') return sendFile(res, file, path.basename(file));
+  const st = await fsp.stat(file).catch(() => null);
+  if (!st || !st.isFile()) throw httpErr(404, 'File not found');
+  if (st.size > 2 * 1024 * 1024) throw httpErr(413, 'File is too large to edit here; download it instead');
+  const data = await fsp.readFile(file);
+  if (data.subarray(0, 8000).includes(0)) throw httpErr(415, 'This is a binary file; download it instead');
+  send(res, 200, { content: data.toString('utf8') });
+});
+route('PUT', '/api/servers/:id/file', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  const file = safePath(s, url.searchParams.get('path'));
+  if (file === serverDir(s)) throw httpErr(400, 'Bad path');
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  const tmp = file + '.blockyard-upload';
+  await new Promise((resolve, reject) => {
+    const out = fs.createWriteStream(tmp);
+    req.pipe(out);
+    out.on('finish', resolve);
+    out.on('error', reject);
+    req.on('error', reject);
+  });
+  await fsp.rename(tmp, file);
+  diskCache.delete(s.id);
+  send(res, 200, { ok: true });
+});
+route('DELETE', '/api/servers/:id/file', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  const file = safePath(s, url.searchParams.get('path'));
+  if (file === serverDir(s)) throw httpErr(400, 'Refusing to delete the server folder');
+  await fsp.rm(file, { recursive: true, force: true });
+  diskCache.delete(s.id);
+  send(res, 200, { ok: true });
+});
+route('POST', '/api/servers/:id/mkdir', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  await fsp.mkdir(safePath(s, url.searchParams.get('path')), { recursive: true });
+  send(res, 200, { ok: true });
+});
+
+// backups
+route('GET', '/api/servers/:id/backups', async (req, res, p) => {
+  const s = getServer(p.id);
+  let names = [];
+  try { names = (await fsp.readdir(backupDir(s))).filter(n => n.endsWith('.tar.gz')); } catch { /* none yet */ }
+  const list = await Promise.all(names.map(async n => {
+    const st = await fsp.stat(path.join(backupDir(s), n));
+    return { name: n, size: st.size, created: st.mtimeMs };
+  }));
+  list.sort((a, b) => b.created - a.created);
+  send(res, 200, list);
+});
+route('POST', '/api/servers/:id/backups', async (req, res, p) => {
+  const s = getServer(p.id);
+  runBusy(s, 'backing-up', 'Creating backup…', () => makeBackup(s));
+  send(res, 202, { ok: true });
+});
+route('GET', '/api/servers/:id/backups/:name', async (req, res, p) => {
+  const s = getServer(p.id);
+  await sendFile(res, backupPath(s, p.name), `${s.id}_${p.name}`);
+});
+route('DELETE', '/api/servers/:id/backups/:name', async (req, res, p) => {
+  const s = getServer(p.id);
+  await fsp.rm(backupPath(s, p.name), { force: true });
+  send(res, 200, { ok: true });
+});
+route('POST', '/api/servers/:id/backups/:name/restore', async (req, res, p) => {
+  const s = getServer(p.id);
+  const file = backupPath(s, p.name);
+  if (!fs.existsSync(file)) throw httpErr(404, 'Backup not found');
+  runBusy(s, 'restoring', 'Restoring backup…', async () => {
+    const info = await inspect(cname(s));
+    const wasRunning = info && info.State.Running;
+    busy.set(s.id, { state: 'restoring', message: 'Stopping server…' });
+    await stopServer(s);
+    busy.set(s.id, { state: 'restoring', message: 'Saving a safety backup of the current world…' });
+    await makeBackup(s, 'before-restore');
+    busy.set(s.id, { state: 'restoring', message: 'Restoring files…' });
+    const dir = serverDir(s);
+    for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
+      if (backupInclude(e)) await fsp.rm(path.join(dir, e.name), { recursive: true, force: true });
+    }
+    await untar(file, dir);
+    diskCache.delete(s.id);
+    if (wasRunning) { busy.set(s.id, { state: 'restoring', message: 'Starting server…' }); await startServer(s); }
+  });
+  send(res, 202, { ok: true });
+});
+
+// ---------------------------------------------------------------- boot
+async function main() {
+  await fsp.mkdir(SERVERS_DIR, { recursive: true });
+  await fsp.mkdir(BACKUPS_DIR, { recursive: true });
+  loadStore();
+  hostCpu().catch(() => {});
+  detectHostAddrs();
+  http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    try {
+      if (url.pathname.startsWith('/api/')) {
+        for (const r of routes) {
+          if (r.method !== req.method) continue;
+          const m = r.re.exec(url.pathname);
+          if (!m) continue;
+          const params = {};
+          r.keys.forEach((k, i) => { params[k] = decodeURIComponent(m[i + 1]); });
+          return await r.fn(req, res, params, url);
+        }
+        throw httpErr(404, 'Not found');
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') throw httpErr(405, 'Method not allowed');
+      await serveStatic(url.pathname, res);
+    } catch (e) {
+      if (!e.status) console.error(e);
+      if (!res.headersSent) send(res, e.status || 500, { error: e.message });
+      else res.end();
+    }
+  }).listen(PORT, () => console.log(`Blockyard panel listening on :${PORT}`));
+}
+main().catch(e => { console.error(e); process.exit(1); });

@@ -1,0 +1,47 @@
+manifestVersion: 1
+id: tacokev-blockyard
+category: gaming
+name: Blockyard
+version: "1.0.0"
+tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
+icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
+description: >-
+  Blockyard turns your Umbrel into a Minecraft server host. Create Java servers
+  (Paper, Vanilla, Fabric, Purpur or Forge) and Bedrock servers in a few clicks,
+  then run them from a dashboard like the ones paid hosting companies offer.
+
+
+  Features: one-click start, stop and restart; a live console with command
+  input; CPU, memory, player and uptime stats; player management (whitelist,
+  operators, kick, ban); a full settings editor; a file manager with upload and
+  editing; and one-click backups and restores.
+
+
+  Optional crossplay installs Geyser and Floodgate on Paper, Purpur or Fabric
+  servers, so Bedrock players on phones, consoles and Windows can join Java
+  servers.
+
+
+  Java servers use TCP ports from 25580 and Bedrock/crossplay servers use UDP
+  ports from 19140, so they don't clash with Crafty Controller. You can change
+  each server's port in its settings. On ARM devices such as the Raspberry Pi,
+  the official Bedrock server runs through an emulator, so a Java server with
+  crossplay usually performs better.
+
+
+  Each game server runs in its own container, using the itzg/minecraft-server
+  and itzg/minecraft-bedrock-server images. Delete your servers in Blockyard
+  before you uninstall the app.
+developer: tacokev
+website: https://github.com/tacokev/umbrel-blockyard
+dependencies: []
+repo: https://github.com/tacokev/umbrel-blockyard
+support: https://github.com/tacokev/umbrel-blockyard/issues
+port: 7865
+gallery: []
+path: ""
+defaultUsername: ""
+defaultPassword: ""
+releaseNotes: ""
+submitter: tacokev
+submission: https://github.com/tacokev/umbrel-blockyard

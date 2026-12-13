@@ -409,8 +409,27 @@ async function containerStats(s) {
   statsCache.set(s.id, { t: Date.now(), v });
   return v;
 }
+// Java: ask the server with RCON "list", which doesn't depend on how a given
+// version or fork words its join messages. Cached briefly because the panel
+// polls every few seconds.
+const listCache = new Map();
+async function javaListPlayers(s) {
+  const hit = listCache.get(s.id);
+  if (hit && Date.now() - hit.t < 2500) return hit.v;
+  const out = stripAnsi(await execIn(cname(s), ['rcon-cli', 'list'])).replace(/§./g, '');
+  // "There are 2 of a max of 20 players online: Steve, Alex"
+  const m = /players online:?(.*)$/is.exec(out);
+  if (!m) return null;
+  const v = m[1].split(',').map(x => x.trim()).filter(x => /^[\w.\-]{1,32}$/.test(x));
+  listCache.set(s.id, { t: Date.now(), v });
+  return v;
+}
 async function onlinePlayers(s, info) {
   if (!info || !info.State.Running) return [];
+  if (s.edition === 'java') {
+    const listed = await javaListPlayers(s).catch(() => null);
+    if (listed) return listed;
+  }
   const since = Math.floor(new Date(info.State.StartedAt).getTime() / 1000);
   const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}&tail=20000`);
   const text = stripAnsi((await readAll(res)).toString());
@@ -418,8 +437,8 @@ async function onlinePlayers(s, info) {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     let m;
-    if ((m = /\]: (\S+) joined the game$/.exec(line)) || (m = /Player connected: ([^,]+),/.exec(line))) online.add(m[1]);
-    else if ((m = /\]: (\S+) left the game$/.exec(line)) || (m = /Player disconnected: ([^,]+),/.exec(line))) online.delete(m[1]);
+    if ((m = /:\s+(\.?[\w]{1,32}) joined the game/.exec(line)) || (m = /Player connected: ([^,]+),/.exec(line))) online.add(m[1]);
+    else if ((m = /:\s+(\.?[\w]{1,32}) left the game/.exec(line)) || (m = /Player disconnected: ([^,]+),/.exec(line))) online.delete(m[1]);
   }
   return [...online];
 }

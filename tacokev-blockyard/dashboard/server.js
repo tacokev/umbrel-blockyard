@@ -4,6 +4,7 @@
 // itzg/minecraft-bedrock-server), managed through the Docker Engine API.
 
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
@@ -19,6 +20,7 @@ const TZ = process.env.TZ || 'UTC';
 const PUBLIC = path.join(__dirname, 'public');
 const SERVERS_DIR = path.join(DATA, 'servers');
 const BACKUPS_DIR = path.join(DATA, 'backups');
+const ASSETS_DIR = path.join(DATA, 'assets');
 const CONFIG = path.join(DATA, 'config.json');
 const PREFIX = 'blockyard-';
 const JAVA_BASE_PORT = 25565, BEDROCK_BASE_PORT = 19132;
@@ -784,6 +786,115 @@ async function bedrockInventory(s, name) {
     : "Blockyard hasn't heard from its inventory add-on yet. If the player just joined, wait a few seconds and try again; otherwise check the console for errors that mention Blockyard Inventory.");
 }
 
+// ---------------------------------------------------------------- item icons
+// Item icons come from the official Minecraft client, downloaded from Mojang
+// onto this device the way a launcher does. Only item and block textures are
+// kept, in /data/assets/<version>. Nothing is bundled with Blockyard itself.
+const icons = { status: 'missing', progress: 0, version: null, error: null, dir: null };
+function fetchUrl(url, onData) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'Blockyard' } }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        return fetchUrl(new URL(res.headers.location, url).href, onData).then(resolve, reject);
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error(`Download failed (HTTP ${res.statusCode})`)); }
+      onData(res, +res.headers['content-length'] || 0, resolve, reject);
+    }).on('error', reject);
+  });
+}
+const fetchJson = url => fetchUrl(url, (res, _len, resolve, reject) => readAll(res).then(b => resolve(JSON.parse(b.toString())), reject));
+const fetchFile = (url, dest, onProgress) => fetchUrl(url, (res, len, resolve, reject) => {
+  let got = 0;
+  res.on('data', c => { got += c.length; if (len) onProgress(got / len); });
+  const out = fs.createWriteStream(dest);
+  res.pipe(out);
+  out.on('finish', resolve);
+  out.on('error', reject);
+});
+async function extractTextures(zipPath, outDir) {
+  const fh = await fsp.open(zipPath, 'r');
+  try {
+    const { size } = await fh.stat();
+    const tailLen = Math.min(size, 65557);
+    const tail = Buffer.alloc(tailLen);
+    await fh.read(tail, 0, tailLen, size - tailLen);
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('The downloaded client is not a valid archive');
+    const cd = Buffer.alloc(tail.readUInt32LE(eocd + 12));
+    await fh.read(cd, 0, cd.length, tail.readUInt32LE(eocd + 16));
+    const entries = [];
+    for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50;) {
+      const nameLen = cd.readUInt16LE(p + 28), extraLen = cd.readUInt16LE(p + 30), commentLen = cd.readUInt16LE(p + 32);
+      const name = cd.toString('utf8', p + 46, p + 46 + nameLen);
+      const m = /^assets\/minecraft\/textures\/(item|block)\/([a-z0-9_]+)\.png$/.exec(name);
+      if (m) entries.push({ dir: m[1], file: m[2], method: cd.readUInt16LE(p + 10), csize: cd.readUInt32LE(p + 20), offset: cd.readUInt32LE(p + 42) });
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    await fsp.mkdir(path.join(outDir, 'item'), { recursive: true });
+    await fsp.mkdir(path.join(outDir, 'block'), { recursive: true });
+    const lh = Buffer.alloc(30);
+    for (const e of entries) {
+      await fh.read(lh, 0, 30, e.offset);
+      const data = Buffer.alloc(e.csize);
+      await fh.read(data, 0, e.csize, e.offset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28));
+      await fsp.writeFile(path.join(outDir, e.dir, `${e.file}.png`), e.method === 8 ? zlib.inflateRawSync(data) : data);
+    }
+    return entries.length;
+  } finally { await fh.close(); }
+}
+async function findIcons() {
+  try {
+    for (const v of await fsp.readdir(ASSETS_DIR)) {
+      if (fs.existsSync(path.join(ASSETS_DIR, v, 'complete'))) Object.assign(icons, { status: 'ready', version: v, dir: path.join(ASSETS_DIR, v), progress: 1 });
+    }
+  } catch { /* none yet */ }
+}
+async function downloadIcons() {
+  if (icons.status === 'downloading' || icons.status === 'ready') return;
+  Object.assign(icons, { status: 'downloading', progress: 0, error: null });
+  const tmp = path.join(ASSETS_DIR, 'client.jar.part');
+  try {
+    await fsp.mkdir(ASSETS_DIR, { recursive: true });
+    const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
+    const version = manifest.latest.release;
+    const meta = await fetchJson(manifest.versions.find(v => v.id === version).url);
+    await fetchFile(meta.downloads.client.url, tmp, f => { icons.progress = f * 0.95; });
+    const dir = path.join(ASSETS_DIR, version);
+    await fsp.rm(dir, { recursive: true, force: true });
+    const n = await extractTextures(tmp, dir);
+    await fsp.writeFile(path.join(dir, 'complete'), String(n));
+    Object.assign(icons, { status: 'ready', version, dir, progress: 1 });
+    iconCache.clear();
+    console.log(`Item icons ready (${n} textures from Minecraft ${version})`);
+  } catch (e) {
+    console.error('Icon download failed:', e.message);
+    Object.assign(icons, { status: 'error', error: e.message });
+  } finally {
+    await fsp.rm(tmp, { force: true });
+  }
+}
+// Map an item id to the closest texture file. Most items have a flat item
+// texture; block items fall back to a face of the block.
+const iconCache = new Map();
+function iconFile(id) {
+  if (icons.status !== 'ready') return null;
+  const name = String(id).replace(/^minecraft:/, '').toLowerCase();
+  if (!/^[a-z0-9_]+$/.test(name)) return null;
+  if (iconCache.has(name)) return iconCache.get(name);
+  const bases = [name];
+  const shape = /^(.*?)_(stairs|slab|wall|fence|fence_gate|pressure_plate|button|door|trapdoor|sign|hanging_sign)$/.exec(name);
+  if (shape) bases.push(shape[1], `${shape[1]}s`, `${shape[1]}_planks`, `${shape[1]}_block`);
+  if (/_wood$/.test(name)) bases.push(name.replace(/_wood$/, '_log'));
+  if (/_hyphae$/.test(name)) bases.push(name.replace(/_hyphae$/, '_stem'));
+  const candidates = [];
+  for (const b of bases) candidates.push(`item/${b}`, `item/${b}_00`, `item/${b}_standby`, `block/${b}`, `block/${b}_front`, `block/${b}_side`, `block/${b}_top`, `block/${b}_0`);
+  const hit = candidates.map(c => path.join(icons.dir, `${c}.png`)).find(f => fs.existsSync(f)) || null;
+  iconCache.set(name, hit);
+  return hit;
+}
+
 // ---------------------------------------------------------------- files
 function safePath(s, rel) {
   const root = serverDir(s);
@@ -1000,6 +1111,16 @@ route('GET', '/api/servers/:id/stats', async (req, res, p) => {
   });
 });
 
+route('GET', '/api/icons', async (req, res) => send(res, 200, { status: icons.status, progress: icons.progress, version: icons.version, error: icons.error }));
+route('POST', '/api/icons', async (req, res) => { downloadIcons(); send(res, 202, { ok: true }); });
+route('GET', '/api/icon', async (req, res, p, url) => {
+  const file = iconFile(url.searchParams.get('id') || '');
+  if (!file) throw httpErr(404, 'No icon');
+  const data = await fsp.readFile(file);
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'public, max-age=604800' });
+  res.end(data);
+});
+
 route('GET', '/api/servers/:id/players/:name/inventory', async (req, res, p) => {
   const s = getServer(p.id);
   const name = p.name.trim();
@@ -1116,6 +1237,7 @@ async function main() {
   await fsp.mkdir(SERVERS_DIR, { recursive: true });
   await fsp.mkdir(BACKUPS_DIR, { recursive: true });
   loadStore();
+  await findIcons();
   const migrated = migrateLegacyPorts();
   if (ensureUdpRanges() || migrated) await saveStore();
   hostCpu().catch(() => {});

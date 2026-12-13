@@ -526,21 +526,26 @@ const MATERIAL_COLORS = [
 const itemColor = id => { const k = String(id).replace(/^minecraft:/, ''); const hit = MATERIAL_COLORS.find(([re]) => re.test(k)); return hit ? hit[1] : '#56607a'; };
 const initials = id => prettyId(id).split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('');
 
+let iconsReady = false;
 function slotHtml(it, label) {
-  if (!it) return `<div class="inv-slot empty">${label ? `<span class="inv-ph">${label}</span>` : ''}</div>`;
+  if (!it) return `<div class="mc-slot">${label ? `<span class="mc-ph mc-ph-${label}"></span>` : ''}</div>`;
   const ench = it.enchantments && it.enchantments.length;
+  const display = it.name || prettyId(it.id);
   const tip = [
-    `<b>${esc(it.name || prettyId(it.id))}</b>`,
-    it.name ? `<span class="faint">${esc(prettyId(it.id))}</span>` : '',
-    ...(it.enchantments || []).map(e => `<span class="inv-ench">${esc(prettyId(e.id))} ${ROMAN[e.level] || e.level}</span>`),
-    it.maxDamage ? `<span class="muted">Durability ${it.maxDamage - (it.damage || 0)} / ${it.maxDamage}</span>` : (it.damage ? `<span class="muted">Damage taken: ${it.damage}</span>` : ''),
-    `<span class="faint mono">${esc(it.id)}</span>`,
-  ].filter(Boolean).join('<br>');
+    `<div class="mc-tip-name${ench ? ' ench' : ''}${it.name ? ' named' : ''}">${esc(display)}</div>`,
+    ...(it.enchantments || []).map(e => `<div class="mc-tip-ench">${esc(prettyId(e.id))} ${ROMAN[e.level] || e.level}</div>`),
+    it.maxDamage ? `<div class="mc-tip-dim">Durability: ${it.maxDamage - (it.damage || 0)} / ${it.maxDamage}</div>` : (it.damage ? `<div class="mc-tip-dim">Damage taken: ${it.damage}</div>` : ''),
+    `<div class="mc-tip-id">${esc(it.id)}</div>`,
+  ].join('');
   const dur = it.maxDamage && it.damage ? Math.max(0, 1 - it.damage / it.maxDamage) : null;
-  return `<div class="inv-slot${ench ? ' ench' : ''}" tabindex="0" data-tip="${esc(tip)}">
-    <span class="inv-tile" style="--c:${itemColor(it.id)}">${esc(initials(it.id))}</span>
-    ${it.count > 1 ? `<span class="inv-count">${it.count}</span>` : ''}
-    ${dur != null ? `<span class="inv-dur"><i style="width:${(dur * 100).toFixed(0)}%;background:${dur > .5 ? 'var(--accent)' : dur > .2 ? 'var(--warn)' : 'var(--danger)'}"></i></span>` : ''}
+  const tile = `<span class="inv-tile" style="--c:${itemColor(it.id)}">${esc(initials(it.id))}</span>`;
+  const icon = iconsReady
+    ? `<img class="mc-icon" src="api/icon?id=${encodeURIComponent(it.id)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'inv-tile',style:'--c:${itemColor(it.id)}',textContent:'${esc(initials(it.id))}'}))">`
+    : tile;
+  return `<div class="mc-slot filled${ench ? ' ench' : ''}" tabindex="0" data-tip="${esc(tip)}">
+    ${icon}${ench ? '<span class="mc-glint"></span>' : ''}
+    ${it.count > 1 ? `<span class="mc-count">${it.count}</span>` : ''}
+    ${dur != null ? `<span class="mc-dur"><i style="width:${(dur * 100).toFixed(0)}%;background:hsl(${(dur * 120).toFixed(0)},100%,45%)"></i></span>` : ''}
   </div>`;
 }
 function gridHtml(items, from, to) {
@@ -550,62 +555,90 @@ function gridHtml(items, from, to) {
   for (let i = from; i < to; i++) html += slotHtml(bySlot[i]);
   return html;
 }
+const HEART = (fill) => `<svg viewBox="0 0 9 9" class="mc-heart"><path d="M1 1h3v1h1V1h3v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1z" fill="#1a0000"/><path d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z" fill="${fill === 0 ? '#3a0a0a' : '#e01b24'}"/>${fill === 0.5 ? '<path d="M5 3h1V2h2v3H7v1H6v1H5z" fill="#3a0a0a"/>' : ''}${fill ? '<path d="M2 2h1v1H2z" fill="#ff8b8b"/>' : ''}</svg>`;
+const FOOD = (fill) => `<svg viewBox="0 0 9 9" class="mc-heart"><path d="M5 0h3v1h1v3H8v1H7v1H5v1H4v1H3v1H1V8H0V6h1V5h1V4h1V3h1V1h1z" fill="#1a0e00"/><path d="M5 1h3v3H7v1H5v1H4V5H3V4h1V2h1z" fill="${fill === 0 ? '#3a2a14' : '#c8792e'}"/><path d="M1 6h2v1h1v1H1z" fill="${fill === 0 ? '#3a3a3a' : '#e8e0d0'}"/>${fill === 0.5 ? '<path d="M5 1h3v3H7V3H6V2H5z" fill="#3a2a14"/>' : ''}</svg>`;
+function meterRow(value, max, icon) {
+  if (value == null) return '';
+  let html = '';
+  for (let i = 0; i < Math.ceil(max / 2); i++) {
+    const v = value - i * 2;
+    html += icon(v >= 2 ? 1 : v >= 1 ? 0.5 : 0);
+  }
+  return `<div class="mc-meter">${html}</div>`;
+}
 async function openInventory(name) {
   const s = server(S.route.id);
   const m = modal(`<div class="modal-head"><h2>${esc(name)}</h2><button class="icon-btn" data-close>${ICON.x}</button></div>
-    <div class="modal-body" id="invBody"><div class="muted" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span> ${s.edition === 'bedrock' ? 'Asking the server…' : 'Reading player data…'}</div></div>`, { wide: true });
+    <div class="modal-body" id="invBody"><div class="muted" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span> Reading inventory…</div></div>`, { wide: true });
   const body = $('#invBody', m.el);
+  let iconStatus = { status: 'missing' };
+  try {
+    iconStatus = await api('GET', 'icons');
+    if (iconStatus.status === 'missing' || iconStatus.status === 'error') { await api('POST', 'icons'); iconStatus = await api('GET', 'icons'); }
+  } catch { /* icons are optional */ }
+  iconsReady = iconStatus.status === 'ready';
   let inv;
   try { inv = await api('GET', `servers/${s.id}/players/${encodeURIComponent(name)}/inventory`); } catch (e) {
     body.innerHTML = `<div class="notice ${/Restart/.test(e.message) ? 'warn' : 'err'}" style="margin:0"><span class="grow">${esc(e.message)}</span></div>`;
     return;
   }
   const st = inv.stats || {};
-  const dim = st.dimension ? prettyId(st.dimension) : null;
-  const chips = [
-    st.health != null ? `<span class="inv-chip">❤ ${Math.round(st.health * 10) / 10} / ${st.maxHealth || 20}</span>` : '',
-    st.food != null ? `<span class="inv-chip">🍗 ${st.food} / 20</span>` : '',
-    st.xpLevel != null ? `<span class="inv-chip">✦ Level ${st.xpLevel}</span>` : '',
-    st.gamemode ? `<span class="inv-chip">${esc(prettyId(st.gamemode))}</span>` : '',
-    dim ? `<span class="inv-chip">${esc(dim)}${st.pos ? ` · ${st.pos.join(', ')}` : ''}</span>` : '',
-  ].join('');
   const a = inv.armor || {};
   $('.modal-head h2', m.el).innerHTML = `${esc(inv.name || name)} <span class="badge ${inv.live ? 'badge-x' : 'badge-soft'}" style="margin-left:8px;vertical-align:3px">${inv.live ? (inv.edition === 'bedrock' ? `Live · ${new Date(inv.savedAt).toLocaleTimeString()}` : 'Live') : `Saved ${fmtDate(inv.savedAt)}`}</span>`;
-  body.innerHTML = `
-    <div class="inv-chips">${chips}</div>
-    <div class="inv-layout">
-      <div class="inv-armor">
-        ${slotHtml(a.head, 'Head')}${slotHtml(a.chest, 'Chest')}${slotHtml(a.legs, 'Legs')}${slotHtml(a.feet, 'Feet')}
-        <div class="inv-gap"></div>${slotHtml(a.offhand, 'Off')}
+  const draw = () => {
+    body.innerHTML = `
+      ${iconStatus.status === 'downloading' ? `<div class="notice info" style="margin-bottom:16px"><span class="spinner" style="width:13px;height:13px"></span><span class="grow">Downloading item icons from Mojang (one time only)… <b id="icoPct">${Math.round((iconStatus.progress || 0) * 100)}%</b></span></div>` : ''}
+      ${iconStatus.status === 'error' ? `<div class="notice warn" style="margin-bottom:16px"><span class="grow">Couldn't download item icons: ${esc(iconStatus.error || 'unknown error')}. Showing simple tiles instead.</span></div>` : ''}
+      <div class="mc-panel">
+        <div class="mc-top">
+          <div class="mc-col">${slotHtml(a.head, 'head')}${slotHtml(a.chest, 'chest')}${slotHtml(a.legs, 'legs')}${slotHtml(a.feet, 'feet')}</div>
+          <div class="mc-player">
+            <div class="mc-player-name">${esc(inv.name || name)}</div>
+            ${meterRow(st.health != null ? Math.round(st.health) : null, st.maxHealth || 20, HEART)}
+            ${meterRow(st.food, 20, FOOD)}
+            ${st.xpLevel != null ? `<div class="mc-xp"><span>${st.xpLevel}</span><i></i></div>` : ''}
+            <div class="mc-player-meta">${[st.gamemode ? prettyId(st.gamemode) : '', st.dimension ? prettyId(st.dimension) : '', st.pos ? st.pos.join(', ') : ''].filter(Boolean).map(esc).join(' · ')}</div>
+          </div>
+          <div class="mc-col mc-col-end">${slotHtml(a.offhand, 'offhand')}</div>
+        </div>
+        <div class="mc-title">Inventory</div>
+        <div class="mc-grid">${gridHtml(inv.inventory, 9, 36)}</div>
+        <div class="mc-grid mc-hotbar">${gridHtml(inv.inventory, 0, 9)}</div>
       </div>
-      <div class="inv-main">
-        <div class="inv-label">Inventory</div>
-        <div class="inv-grid">${gridHtml(inv.inventory, 9, 36)}</div>
-        <div class="inv-label" style="margin-top:12px">Hotbar</div>
-        <div class="inv-grid">${gridHtml(inv.inventory, 0, 9)}</div>
-        ${inv.ender ? `<div class="inv-label" style="margin-top:18px">Ender chest</div><div class="inv-grid">${gridHtml(inv.ender, 0, 27)}</div>` : ''}
-      </div>
-    </div>
-    <div class="inv-tip" id="invTip"></div>
-    <div class="modal-foot" style="margin:20px -24px -24px">
-      <span class="faint" style="font-size:12px">${inv.edition === 'bedrock' ? 'Bedrock doesn\'t let servers read ender chests.' : inv.live ? 'Saved just now from the running server.' : 'From the last time this player\'s data was saved.'}</span>
-      <button class="btn" id="invRefresh">${ICON.restart} Refresh</button>
-    </div>`;
-  const tip = $('#invTip', body);
-  const show = el => {
-    tip.innerHTML = el.dataset.tip;
-    tip.style.display = 'block';
-    const r = el.getBoundingClientRect(), mr = m.el.querySelector('.modal').getBoundingClientRect();
-    tip.style.left = `${Math.min(r.left - mr.left, mr.width - 260)}px`;
-    tip.style.top = `${r.bottom - mr.top + m.el.querySelector('.modal').scrollTop + 6}px`;
+      ${inv.ender ? `<div class="mc-panel" style="margin-top:16px"><div class="mc-title" style="margin-top:0">Ender Chest</div><div class="mc-grid">${gridHtml(inv.ender, 0, 27)}</div></div>` : ''}
+      <div class="mc-tip" id="invTip"></div>
+      <div class="modal-foot" style="margin:20px -24px -24px">
+        <span class="faint" style="font-size:12px">${inv.edition === 'bedrock' ? 'Bedrock doesn\'t let servers read ender chests.' : inv.live ? 'Saved just now from the running server.' : 'From the last time this player\'s data was saved.'}</span>
+        <button class="btn" id="invRefresh">${ICON.restart} Refresh</button>
+      </div>`;
+    const tip = $('#invTip', body);
+    const modalEl = m.el.querySelector('.modal');
+    const show = el => {
+      tip.innerHTML = el.dataset.tip;
+      tip.style.display = 'block';
+      const r = el.getBoundingClientRect(), mr = modalEl.getBoundingClientRect();
+      tip.style.left = `${Math.max(8, Math.min(r.right - mr.left + 6, mr.width - tip.offsetWidth - 8))}px`;
+      tip.style.top = `${r.top - mr.top + modalEl.scrollTop - 4}px`;
+    };
+    $$('.mc-slot[data-tip]', body).forEach(el => {
+      el.addEventListener('mouseenter', () => show(el));
+      el.addEventListener('focus', () => show(el));
+      el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+      el.addEventListener('blur', () => { tip.style.display = 'none'; });
+    });
+    $('#invRefresh', body).addEventListener('click', () => { m.close(); openInventory(name); });
   };
-  $$('.inv-slot[data-tip]', body).forEach(el => {
-    el.addEventListener('mouseenter', () => show(el));
-    el.addEventListener('focus', () => show(el));
-    el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
-    el.addEventListener('blur', () => { tip.style.display = 'none'; });
-  });
-  $('#invRefresh', body).addEventListener('click', () => { m.close(); openInventory(name); });
+  draw();
+  // While icons download, show progress and redraw with icons when done.
+  if (iconStatus.status === 'downloading') {
+    const t = setInterval(async () => {
+      if (!m.el.isConnected) return clearInterval(t);
+      try { iconStatus = await api('GET', 'icons'); } catch { return; }
+      const pct = $('#icoPct', body);
+      if (pct) pct.textContent = `${Math.round((iconStatus.progress || 0) * 100)}%`;
+      if (iconStatus.status !== 'downloading') { clearInterval(t); iconsReady = iconStatus.status === 'ready'; draw(); }
+    }, 1500);
+  }
 }
 
 // ---------------------------------------------------------------- settings tab

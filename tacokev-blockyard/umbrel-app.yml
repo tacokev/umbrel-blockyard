@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.0.8"
+version: "1.0.9"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Fixes Bedrock inventory viewing: turns on the server setting the inventory add-on needs to report to Blockyard. Restart your Bedrock servers after updating."
+releaseNotes: "The inventory viewer now looks like the in-game inventory, with real item icons. The first time you open an inventory, Blockyard downloads the official Minecraft client from Mojang (about 43 MB) onto your Umbrel to take the icons from."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

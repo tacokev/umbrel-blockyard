@@ -184,7 +184,7 @@ function usedPorts(exceptId) {
   for (const s of store.servers) {
     if (s.id === exceptId) continue;
     if (s.edition === 'java') tcp.add(s.port); else { tcp.add(s.port); udp.add(s.port); }
-    if (s.bedrockPort) udp.add(s.bedrockPort);
+    if (s.bedrockPort) { udp.add(s.bedrockPort); tcp.add(s.bedrockPort); }
     if (s.udpPorts) for (let p = s.udpPorts.start; p < s.udpPorts.start + s.udpPorts.count; p++) udp.add(p);
   }
   return { tcp, udp };
@@ -259,10 +259,16 @@ function buildSpec(s) {
       // Geyser and Floodgate from GeyserMC's own download server.
       if (s.type === 'FABRIC') projects.push('fabric-api', 'geyser', 'floodgate');
       else env.PLUGINS = ['geyser', 'floodgate'].map(p => `https://download.geysermc.org/v2/projects/${p}/versions/latest/builds/latest/downloads/spigot`).join(',');
-      // Bedrock clients connect to the port the server advertises, so Geyser must
-      // listen on the same port it is published on (see patchGeyserPort).
-      ports[`${s.bedrockPort}/udp`] = {};
-      bindings[`${s.bedrockPort}/udp`] = [{ HostPort: String(s.bedrockPort) }];
+      // Geyser uses NetherNet: Bedrock players handshake over TCP on the Bedrock
+      // port, then play over UDP on the same port number. Geyser tells them which
+      // address to use, which inside Docker must be set to the Umbrel's LAN
+      // address. Geyser reads these GEYSER_* variables as config overrides.
+      env.GEYSER_BEDROCK_PORT = s.bedrockPort;
+      if (hostAddrs.lan) env.GEYSER_BEDROCK_SIGNALING_ADVERTISE_ADDRESSES = hostAddrs.lan;
+      for (const proto of ['tcp', 'udp']) {
+        ports[`${s.bedrockPort}/${proto}`] = {};
+        bindings[`${s.bedrockPort}/${proto}`] = [{ HostPort: String(s.bedrockPort) }];
+      }
     }
     if (projects.length) env.MODRINTH_PROJECTS = projects.join(',');
     ports['25565/tcp'] = {};
@@ -376,8 +382,8 @@ function watchGeyserConfig(s) {
 async function startServer(s) {
   await ensureImage(s);
   await networkReady;
+  if (s.edition === 'bedrock' || s.crossplay) await hostAddrsReady; // advertised address for Bedrock players
   if (s.edition === 'bedrock') {
-    await hostAddrsReady; // needed for SERVER_UDP_PORTS
     await ensureBedrockPack(s).catch(e => console.error(`[${s.id}] could not install inventory add-on:`, e.message));
   }
   const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;

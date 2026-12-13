@@ -423,13 +423,15 @@ function renderStats() {
   const st = S.stats[s.id] || { running: false, cpu: 0, mem: 0, players: [], disk: 0 };
   const h = S.history[s.id] || { cpu: [], mem: [] };
   const cores = (S.system && S.system.cpus) || 1;
-  const memMax = st.memLimit || (S.system ? S.system.mem.total : 1);
+  // Java uses memory beyond the game's heap (the setting) for itself, typically
+  // 15-30% more, so measure against heap + 30% rather than the heap alone.
+  const memMax = st.memLimit ? st.memLimit * 1.3 : (S.system ? S.system.mem.total : 1);
   const memPct = st.mem / memMax * 100;
   el.innerHTML = `
     <div class="card mini-stat"><div class="row"><span>${ICON.cpu} CPU</span><b>${st.cpu.toFixed(1)}%</b></div>
       <div class="${meterClass(st.cpu)}"><i style="width:${Math.min(100, st.cpu)}%"></i></div>${spark(h.cpu, 100, '#4f8cff')}<div class="faint" style="font-size:12px">of ${cores} cores</div></div>
     <div class="card mini-stat"><div class="row"><span>${ICON.mem} Memory</span><b>${fmtBytes(st.mem)}</b></div>
-      <div class="${meterClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>${spark(h.mem, memMax, '#3ddc84')}<div class="faint" style="font-size:12px">${st.memLimit ? `of ${fmtBytes(st.memLimit)} allocated` : 'in use'}</div></div>
+      <div class="${meterClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>${spark(h.mem, memMax, '#3ddc84')}<div class="faint" style="font-size:12px">${st.memLimit ? `${fmtBytes(st.memLimit)} for the game, plus Java's own overhead` : 'in use'}</div></div>
     <div class="card mini-stat"><div class="row"><span>${ICON.users} Players</span><b>${st.players.length} / ${s.settings.maxPlayers}</b></div>
       <div style="font-size:13px" class="muted">${st.players.length ? st.players.map(esc).join(', ') : 'Nobody online'}</div></div>
     <div class="card mini-stat"><div class="row"><span>${ICON.clock} Uptime</span><b>${st.running ? fmtUptime(st.startedAt) : '—'}</b></div>

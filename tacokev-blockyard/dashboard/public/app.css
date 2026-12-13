@@ -436,3 +436,14 @@ h1 { font-size: 24px; font-weight: 700; }
   .tab { padding: 10px 12px; }
   .tab.active span { display: inline; }
 }
+
+/* ---------- custom backgrounds ---------- */
+.srv-hero.has-bg { min-height: 150px; background-image: linear-gradient(90deg, rgba(11,13,18,.94) 0%, rgba(11,13,18,.78) 45%, rgba(11,13,18,.35) 100%), var(--bg-img); background-size: cover; background-position: center; }
+.srv-hero.has-bg .srv-meta { color: #c4c9d4; }
+.server-card.has-bg { padding-top: 0; overflow: hidden; }
+.server-card-cover { height: 96px; margin: 0 -18px -2px; background-image: linear-gradient(180deg, rgba(19,22,30,0) 40%, rgba(19,22,30,1) 100%), var(--bg-img); background-size: cover; background-position: center; }
+.server-card.has-bg .server-card-top { margin-top: -26px; position: relative; }
+.bg-setting { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; }
+.bg-preview { width: 240px; max-width: 100%; aspect-ratio: 16 / 7; border-radius: 9px; border: 1px dashed var(--border2); display: grid; place-items: center; background: var(--bg2) center / cover no-repeat; font-size: 13px; }
+.bg-preview.has-bg { border-style: solid; background-image: var(--bg-img); }
+.bg-copy { flex: 1; min-width: 220px; }

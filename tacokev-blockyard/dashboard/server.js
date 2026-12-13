@@ -22,6 +22,18 @@ const SERVERS_DIR = path.join(DATA, 'servers');
 const BACKUPS_DIR = path.join(DATA, 'backups');
 const ASSETS_DIR = path.join(DATA, 'assets');
 const MAPS_DIR = path.join(DATA, 'maps');
+const BACKGROUNDS_DIR = path.join(DATA, 'backgrounds');
+const IMAGE_TYPES = { png: 'image/png', jpg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+function imageType(buf) { // by content, not by what the browser claims
+  if (buf.length > 12) {
+    if (buf.readUInt32BE(0) === 0x89504e47) return 'png';
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+    if (buf.toString('ascii', 0, 4) === 'GIF8') return 'gif';
+    if (buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+  }
+  return null;
+}
+const backgroundFile = s => s.background ? path.join(BACKGROUNDS_DIR, `${s.id}.${s.background.ext}`) : null;
 const NETWORK = 'blockyard'; // game servers and the panel share this network
 const LIVEMAP_TYPES = ['PAPER', 'PURPUR']; // squaremap is available for these
 const CONFIG = path.join(DATA, 'config.json');
@@ -1271,6 +1283,7 @@ route('DELETE', '/api/servers/:id', async (req, res, p, url) => {
   if (url.searchParams.get('files') === '1') {
     await fsp.rm(serverDir(s), { recursive: true, force: true });
     await fsp.rm(backupDir(s), { recursive: true, force: true });
+    if (s.background) await fsp.rm(backgroundFile(s), { force: true });
   }
   store.servers = store.servers.filter(x => x.id !== s.id);
   await saveStore();
@@ -1350,6 +1363,34 @@ route('GET', '/api/icon', async (req, res, p, url) => {
   const data = await fsp.readFile(file);
   res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'public, max-age=604800' });
   res.end(data);
+});
+
+// Custom background image for a server, uploaded by the owner.
+route('GET', '/api/servers/:id/background', async (req, res, p) => {
+  const s = getServer(p.id);
+  if (!s.background) throw httpErr(404, 'No background');
+  const data = await fsp.readFile(backgroundFile(s)).catch(() => { throw httpErr(404, 'No background'); });
+  res.writeHead(200, { 'Content-Type': IMAGE_TYPES[s.background.ext], 'Content-Length': data.length, 'Cache-Control': 'private, max-age=31536000' });
+  res.end(data);
+});
+route('PUT', '/api/servers/:id/background', async (req, res, p) => {
+  const s = getServer(p.id);
+  const data = await readBody(req, 15 * 1024 * 1024);
+  const ext = imageType(data);
+  if (!ext) throw httpErr(415, 'Use a PNG, JPEG, GIF or WebP image.');
+  await fsp.mkdir(BACKGROUNDS_DIR, { recursive: true });
+  if (s.background) await fsp.rm(backgroundFile(s), { force: true });
+  s.background = { ext, at: Date.now() };
+  await fsp.writeFile(backgroundFile(s), data);
+  await saveStore();
+  send(res, 200, await publicServer(s));
+});
+route('DELETE', '/api/servers/:id/background', async (req, res, p) => {
+  const s = getServer(p.id);
+  if (s.background) await fsp.rm(backgroundFile(s), { force: true });
+  delete s.background;
+  await saveStore();
+  send(res, 200, await publicServer(s));
 });
 
 route('GET', '/api/servers/:id/map', async (req, res, p, url) => {

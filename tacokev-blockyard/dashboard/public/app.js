@@ -103,6 +103,8 @@ function fallbackCopy(text, done) {
   ta.remove();
 }
 const server = id => S.servers.find(s => s.id === id);
+const bgUrl = s => s.background ? `api/servers/${s.id}/background?v=${s.background.at}` : null;
+const bgStyle = s => s.background ? ` style="--bg-img:url('${bgUrl(s)}')"` : '';
 
 // ---------------------------------------------------------------- modal
 function modal(html, { wide } = {}) {
@@ -239,7 +241,8 @@ function updateHome() {
   }
   list.innerHTML = `<div class="server-grid">${S.servers.map(s => {
     const st = S.stats[s.id];
-    return `<div class="card server-card" data-go="${s.id}">
+    return `<div class="card server-card${s.background ? ' has-bg' : ''}" data-go="${s.id}"${bgStyle(s)}>
+      ${s.background ? '<div class="server-card-cover"></div>' : ''}
       <div class="server-card-top">${edIcon(s)}<div class="t"><b>${esc(s.name)}</b><span>${softwareName(s)} · ${esc(s.version)}</span></div>
         <span class="pill ${s.status}"><span class="dot ${s.status}"></span>${STATUS[s.status] || s.status}</span></div>
       <div class="addr"><span>${esc(addrOf(s))}</span><button class="icon-btn" data-copy="${esc(addrOf(s))}" title="Copy address">${ICON.copy}</button></div>
@@ -291,7 +294,7 @@ function renderServerHeader() {
   if (s.crossplay && s.bedrockPort) boxes.push({ icon: ICON.phone, label: 'Bedrock players (crossplay)', val: addrOf(s, s.bedrockPort) });
   if (addrs.tailscale) boxes.push({ icon: ICON.lock, label: 'From anywhere (Tailscale)', val: `${addrs.tailscale}:${s.port}` });
   el.innerHTML = `
-    <div class="card srv-hero ${s.edition}">
+    <div class="card srv-hero ${s.edition}${s.background ? ' has-bg' : ''}"${bgStyle(s)}>
       ${edIcon(s)}
       <div class="srv-title">
         <h1>${esc(s.name)} <span class="pill ${s.status}"><span class="dot ${s.status}"></span>${STATUS[s.status] || s.status}</span></h1>
@@ -868,6 +871,18 @@ function tabSettings() {
         <div class="field"><label>World type</label>${sel('levelType', st.levelType, java ? [['normal', 'Default'], ['flat', 'Superflat'], ['amplified', 'Amplified'], ['large_biomes', 'Large biomes']] : [['normal', 'Default'], ['flat', 'Flat']])}</div>
       </div></div>
 
+      <div class="card settings-section"><div class="card-head"><h3>Appearance</h3></div><div class="card-pad bg-setting">
+        <div class="bg-preview${s.background ? ' has-bg' : ''}"${bgStyle(s)}>${s.background ? '' : '<span class="faint">No background</span>'}</div>
+        <div class="bg-copy">
+          <b>Background image</b>
+          <div class="muted" style="font-size:13px;margin:4px 0 12px">Shown behind this server's header and on its card on the Overview page. Use a wide image (PNG, JPEG, GIF or WebP, up to 15 MB). It's stored on your Umbrel.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <label class="btn btn-sm btn-primary">${s.background ? 'Change image' : 'Upload image'}<input type="file" id="bgFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden></label>
+            ${s.background ? '<button type="button" class="btn btn-sm btn-ghost" id="bgRemove">Remove</button>' : ''}
+          </div>
+        </div>
+      </div></div>
+
       <div class="card settings-section" style="border-color:rgba(255,92,108,.3)"><div class="card-head"><h3 style="color:#ff8c97">Danger zone</h3></div><div class="card-pad" style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap">
         <div><b>Delete this server</b><div class="muted" style="font-size:13px">Removes the server. You choose whether its world and backups are deleted too.</div></div>
         <button type="button" class="btn btn-danger" id="delBtn">Delete server</button>
@@ -882,6 +897,22 @@ function tabSettings() {
   if (cp) cp.addEventListener('change', () => { $('input[name=bedrockPort]', form).disabled = !cp.checked; });
   $('#resetBtn').addEventListener('click', tabSettings);
   $('#delBtn').addEventListener('click', () => deleteServer(s));
+  $('#bgFile').addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    if (file.size > 15 * 1024 * 1024) { toast('That image is over 15 MB. Try a smaller one.', 'err'); return; }
+    try {
+      toast('Uploading background…');
+      await api('PUT', `servers/${s.id}/background`, file, { raw: true });
+      await refresh();
+      toast('Background updated');
+      tabSettings();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  const bgRm = $('#bgRemove');
+  if (bgRm) bgRm.addEventListener('click', async () => {
+    try { await api('DELETE', `servers/${s.id}/background`); await refresh(); toast('Background removed'); tabSettings(); } catch (err) { toast(err.message, 'err'); }
+  });
   form.addEventListener('submit', async e => {
     e.preventDefault();
     const f = name => form.elements[name];

@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.1.0"
+version: "1.1.1"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -14,7 +14,7 @@ description: >-
   Features: one-click start, stop and restart; a live console with command
   input; CPU, memory, player and uptime stats; player management (whitelist,
   operators, kick, ban, and a view of each player's inventory); a full settings editor; a file manager with upload and
-  editing; and one-click backups and restores; and a live map of each world with players moving around.
+  editing; one-click backups and restores; and a live map of each world with players moving around.
 
 
   Optional crossplay installs Geyser and Floodgate on Paper, Purpur or Fabric
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "New Live map tab: see the terrain and players moving around. Java servers use squaremap (Paper and Purpur); Bedrock servers are mapped by the Blockyard add-on as players explore. Also a refreshed look and a fixed inventory view on phones. Restart your servers after updating."
+releaseNotes: "Add your own background image to each server in Settings, Appearance."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

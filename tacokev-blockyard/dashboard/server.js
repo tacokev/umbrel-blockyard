@@ -250,6 +250,9 @@ function buildSpec(s) {
       SERVER_NAME: st.motd, GAMEMODE: st.gamemode, DIFFICULTY: st.difficulty, MAX_PLAYERS: st.maxPlayers,
       ONLINE_MODE: st.onlineMode, VIEW_DISTANCE: st.viewDistance, ALLOW_CHEATS: st.allowCheats,
       ALLOW_LIST: st.whitelist, LEVEL_TYPE: st.levelType === 'flat' ? 'FLAT' : 'DEFAULT', LEVEL_SEED: st.seed || undefined,
+      // The inventory add-on reports through script console output, which BDS
+      // only prints to the server console when this is on.
+      CONTENT_LOG_CONSOLE_OUTPUT_ENABLED: 'true',
     };
     // NetherNet: TCP handshake on SERVER_PORT, gameplay on a UDP range. The
     // server tells clients which address to use, so it must be given the
@@ -773,10 +776,11 @@ async function bedrockInventory(s, name) {
   }
   const online = await onlinePlayers(s, info).catch(() => []);
   if (!online.some(n => n.toLowerCase() === want)) throw httpErr(404, `${name} isn't online. Bedrock inventories can only be seen while the player is online.`);
-  const packFile = path.join(serverDir(s), 'behavior_packs', 'blockyard_inventory', 'manifest.json');
-  const installedAt = await fsp.stat(packFile).then(st => st.mtimeMs, () => Infinity);
-  throw httpErr(504, installedAt > started * 1000
-    ? 'Restart the server once to turn on inventory viewing. Blockyard has updated a small add-on that loads on the next start.'
+  // The add-on and its console setting are applied when the container is
+  // (re)created, so an out-of-date container means the server needs a restart.
+  const stale = ((info.Config.Labels || {})['blockyard.hash']) !== specHash(buildSpec(s));
+  throw httpErr(504, stale
+    ? 'Restart the server once to turn on inventory viewing.'
     : "Blockyard hasn't heard from its inventory add-on yet. If the player just joined, wait a few seconds and try again; otherwise check the console for errors that mention Blockyard Inventory.");
 }
 

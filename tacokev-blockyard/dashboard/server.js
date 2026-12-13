@@ -255,7 +255,10 @@ function buildSpec(s) {
     const projects = [];
     if (s.livemap !== false && LIVEMAP_TYPES.includes(s.type)) projects.push('squaremap');
     if (s.crossplay && CROSSPLAY_TYPES.includes(s.type)) {
-      projects.push(...(s.type === 'FABRIC' ? ['fabric-api', 'geyser', 'floodgate'] : ['geyser', 'floodgate']));
+      // Floodgate isn't published on Modrinth for Paper, so plugin servers get
+      // Geyser and Floodgate from GeyserMC's own download server.
+      if (s.type === 'FABRIC') projects.push('fabric-api', 'geyser', 'floodgate');
+      else env.PLUGINS = ['geyser', 'floodgate'].map(p => `https://download.geysermc.org/v2/projects/${p}/versions/latest/builds/latest/downloads/spigot`).join(',');
       // Bedrock clients connect to the port the server advertises, so Geyser must
       // listen on the same port it is published on (see patchGeyserPort).
       ports[`${s.bedrockPort}/udp`] = {};

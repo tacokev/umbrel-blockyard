@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.1.1"
+version: "1.1.2"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Add your own background image to each server in Settings, Appearance."
+releaseNotes: "Fixes crossplay Paper and Purpur servers failing to start: Geyser and Floodgate now download from GeyserMC. Restart the server after updating."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

@@ -195,8 +195,10 @@ function buildSpec(s) {
     };
     if (s.crossplay && CROSSPLAY_TYPES.includes(s.type)) {
       env.MODRINTH_PROJECTS = s.type === 'FABRIC' ? 'fabric-api,geyser,floodgate' : 'geyser,floodgate';
-      ports['19132/udp'] = {};
-      bindings['19132/udp'] = [{ HostPort: String(s.bedrockPort) }];
+      // Bedrock clients connect to the port the server advertises, so Geyser must
+      // listen on the same port it is published on (see patchGeyserPort).
+      ports[`${s.bedrockPort}/udp`] = {};
+      bindings[`${s.bedrockPort}/udp`] = [{ HostPort: String(s.bedrockPort) }];
     }
     ports['25565/tcp'] = {};
     bindings['25565/tcp'] = [{ HostPort: String(s.port) }];
@@ -207,8 +209,11 @@ function buildSpec(s) {
       ONLINE_MODE: st.onlineMode, VIEW_DISTANCE: st.viewDistance, ALLOW_CHEATS: st.allowCheats,
       ALLOW_LIST: st.whitelist, LEVEL_TYPE: st.levelType === 'flat' ? 'FLAT' : 'DEFAULT', LEVEL_SEED: st.seed || undefined,
     };
-    ports['19132/udp'] = {};
-    bindings['19132/udp'] = [{ HostPort: String(s.port) }];
+    // Bedrock servers advertise their own port to clients, so the port inside the
+    // container must match the published one or clients try the wrong port.
+    env.SERVER_PORT = s.port;
+    ports[`${s.port}/udp`] = {};
+    bindings[`${s.port}/udp`] = [{ HostPort: String(s.port) }];
   }
   return {
     Image: imageFor(s),
@@ -249,10 +254,54 @@ async function ensureContainer(s) {
   await docker('POST', `/containers/create?name=${cname(s)}`, spec);
   return inspect(cname(s));
 }
+// Geyser's config is generated on its first start with port 19132. Point it at
+// this server's crossplay port, now if the config exists, or once it appears.
+const GEYSER_CONFIGS = ['plugins/Geyser-Spigot/config.yml', 'config/Geyser-Fabric/config.yml'];
+async function patchGeyserPort(s) {
+  let found = false, changed = false;
+  for (const rel of GEYSER_CONFIGS) {
+    const file = path.join(serverDir(s), rel);
+    let text;
+    try { text = await fsp.readFile(file, 'utf8'); } catch { continue; }
+    found = true;
+    const next = text.replace(/(^bedrock:[ \t]*\r?\n(?:(?:[ \t]+.*|[ \t]*)\r?\n)*?[ \t]+port:[ \t]*)\d+/m, `$1${s.bedrockPort}`);
+    if (next !== text) { await fsp.writeFile(file, next); changed = true; }
+  }
+  return { found, changed };
+}
+const geyserWatchers = new Set();
+function watchGeyserConfig(s) {
+  if (geyserWatchers.has(s.id)) return;
+  geyserWatchers.add(s.id);
+  (async () => {
+    try {
+      for (let i = 0; i < 120; i++) { // up to 10 minutes for the first start
+        await sleep(5000);
+        const info = await inspect(cname(s));
+        if (!info || !info.State.Running) return;
+        const { found, changed } = await patchGeyserPort(s);
+        if (!found) continue;
+        if (changed) {
+          // The server needs to finish starting before RCON answers.
+          for (let j = 0; j < 60; j++) {
+            const out = await execIn(cname(s), ['rcon-cli', 'geyser', 'reload']).catch(() => '');
+            if (out && !/connection refused|failed to connect/i.test(out)) break;
+            await sleep(5000);
+          }
+          console.log(`[${s.id}] Geyser set to listen on UDP ${s.bedrockPort}`);
+        }
+        return;
+      }
+    } finally { geyserWatchers.delete(s.id); }
+  })();
+}
 async function startServer(s) {
   await ensureImage(s);
+  const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;
+  if (crossplay) await patchGeyserPort(s).catch(() => {});
   const info = await ensureContainer(s);
   if (!info.State.Running) await docker('POST', `/containers/${cname(s)}/start`);
+  if (crossplay) watchGeyserConfig(s);
 }
 async function stopServer(s) {
   const info = await inspect(cname(s));

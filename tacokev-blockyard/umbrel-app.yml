@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.0.0"
+version: "1.0.1"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -42,6 +42,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: ""
+releaseNotes: "Fixes Bedrock and crossplay players being unable to join when the server uses a port other than 19132. Restart your Bedrock and crossplay servers after updating."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

@@ -706,7 +706,9 @@ async function javaInventory(s, name) {
   const entry = Array.isArray(cache) && cache.find(e => e && e.name && e.name.toLowerCase() === name.toLowerCase());
   if (!entry || !/^[0-9a-f-]{32,36}$/i.test(entry.uuid)) throw httpErr(404, `${name} hasn't joined this server yet.`);
   const level = (await readProps(s))['level-name'] || 'world';
-  const file = safePath(s, `${level}/playerdata/${entry.uuid}.dat`);
+  // Minecraft 26.x keeps player data in players/data/; older versions in playerdata/.
+  const candidates = [`${level}/players/data/${entry.uuid}.dat`, `${level}/playerdata/${entry.uuid}.dat`].map(rel => safePath(s, rel));
+  const file = candidates.find(f => fs.existsSync(f)) || candidates[0];
   let live = false;
   const info = await inspect(cname(s));
   if (info && info.State.Running) {

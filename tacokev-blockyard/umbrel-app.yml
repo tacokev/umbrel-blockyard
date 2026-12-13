@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.0.10"
+version: "1.0.11"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Fixes players on Java servers not showing up in the Players tab."
+releaseNotes: "Fixes \"No saved data\" when viewing inventories on Minecraft Java 26.x servers, which store player data in a new folder."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

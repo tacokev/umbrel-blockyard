@@ -570,7 +570,7 @@ async function openInventory(name) {
     dim ? `<span class="inv-chip">${esc(dim)}${st.pos ? ` · ${st.pos.join(', ')}` : ''}</span>` : '',
   ].join('');
   const a = inv.armor || {};
-  $('.modal-head h2', m.el).innerHTML = `${esc(inv.name || name)} <span class="badge ${inv.live ? 'badge-x' : 'badge-soft'}" style="margin-left:8px;vertical-align:3px">${inv.live ? 'Live' : `Saved ${fmtDate(inv.savedAt)}`}</span>`;
+  $('.modal-head h2', m.el).innerHTML = `${esc(inv.name || name)} <span class="badge ${inv.live ? 'badge-x' : 'badge-soft'}" style="margin-left:8px;vertical-align:3px">${inv.live ? (inv.edition === 'bedrock' ? `Live · ${new Date(inv.savedAt).toLocaleTimeString()}` : 'Live') : `Saved ${fmtDate(inv.savedAt)}`}</span>`;
   body.innerHTML = `
     <div class="inv-chips">${chips}</div>
     <div class="inv-layout">

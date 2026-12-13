@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.0.6"
+version: "1.0.7"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "New: see what players have in their inventory, armor and (on Java) ender chest from the Players tab. Bedrock servers need one restart after updating to turn this on."
+releaseNotes: "Bedrock inventory viewing now works with cheats turned off. Restart your Bedrock servers after updating."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

@@ -730,6 +730,7 @@ async function javaInventory(s, name) {
 // (bedrock-pack/) answers a /scriptevent with a JSON line in the console.
 const PACK_SRC = path.join(__dirname, 'bedrock-pack');
 const PACK_ID = '1d508c0e-83b8-4a0d-93bd-53875964000f';
+const PACK_VERSION = [1, 0, 1];
 async function ensureBedrockPack(s) {
   await fsp.cp(PACK_SRC, path.join(serverDir(s), 'behavior_packs', 'blockyard_inventory'), { recursive: true, force: true });
   const level = (await readProps(s))['level-name'] || 'Bedrock level';
@@ -739,36 +740,44 @@ async function ensureBedrockPack(s) {
   let packs = [];
   try { packs = JSON.parse(await fsp.readFile(file, 'utf8')); } catch { /* new list */ }
   if (!Array.isArray(packs)) packs = [];
-  if (!packs.some(p => p && p.pack_id === PACK_ID)) {
-    packs.push({ pack_id: PACK_ID, version: [1, 0, 0] });
-    await fsp.writeFile(file, JSON.stringify(packs, null, 2));
-  }
+  const entry = packs.find(p => p && p.pack_id === PACK_ID);
+  if (!entry) packs.push({ pack_id: PACK_ID, version: PACK_VERSION });
+  else if (JSON.stringify(entry.version) !== JSON.stringify(PACK_VERSION)) entry.version = PACK_VERSION;
+  else return;
+  await fsp.writeFile(file, JSON.stringify(packs, null, 2));
 }
 async function bedrockInventory(s, name) {
   const info = await inspect(cname(s));
   if (!info || !info.State.Running) throw httpErr(409, 'Start the server to see Bedrock inventories.');
-  const requestId = crypto.randomBytes(4).toString('hex');
-  const since = Math.floor(Date.now() / 1000) - 2;
-  await execIn(cname(s), ['send-command', 'scriptevent', 'blockyard:inv', requestId, ...name.split(/\s+/)]);
-  const marker = `BLOCKYARD_INV ${requestId} `;
-  for (let i = 0; i < 20; i++) {
-    await sleep(400);
-    const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}`);
-    const text = stripAnsi((await readAll(res)).toString());
-    const at = text.indexOf(marker);
+  // The add-on writes a fresh line at least every 4 minutes, so 5 minutes of logs is enough.
+  const started = Math.floor(new Date(info.State.StartedAt).getTime() / 1000);
+  const since = Math.max(started, Math.floor(Date.now() / 1000) - 300);
+  const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}`);
+  const lines = stripAnsi((await readAll(res)).toString()).split(/\r?\n/);
+  const want = name.toLowerCase();
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    let at = line.indexOf('BLOCKYARD_LEFT ');
+    if (at !== -1) {
+      try { if (String(JSON.parse(line.slice(at + 15))).toLowerCase() === want) break; } catch { /* ignore */ }
+      continue;
+    }
+    at = line.indexOf('BLOCKYARD_INV ');
     if (at === -1) continue;
-    const line = text.slice(at + marker.length).split(/\r?\n/)[0];
     let data;
-    try { data = JSON.parse(line); } catch { throw httpErr(502, 'The server sent an inventory Blockyard could not read.'); }
-    if (data.error === 'offline') throw httpErr(404, `${name} isn't online. Bedrock inventories can only be seen while the player is online.`);
-    return { edition: 'bedrock', live: true, savedAt: Date.now(), ender: null, ...data };
+    try { data = JSON.parse(line.slice(at + 14)); } catch { continue; }
+    if (String(data.name).toLowerCase() !== want) continue;
+    const m = /^\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/.exec(line.trim());
+    const savedAt = m ? new Date(`${m[1]}T${m[2]}`).getTime() : Date.now();
+    return { edition: 'bedrock', live: true, savedAt, ender: null, ...data };
   }
-  const started = new Date(info.State.StartedAt).getTime();
+  const online = await onlinePlayers(s, info).catch(() => []);
+  if (!online.some(n => n.toLowerCase() === want)) throw httpErr(404, `${name} isn't online. Bedrock inventories can only be seen while the player is online.`);
   const packFile = path.join(serverDir(s), 'behavior_packs', 'blockyard_inventory', 'manifest.json');
   const installedAt = await fsp.stat(packFile).then(st => st.mtimeMs, () => Infinity);
-  throw httpErr(504, installedAt > started
-    ? 'Restart the server once to turn on inventory viewing. Blockyard has installed a small add-on that loads on the next start.'
-    : "The server didn't answer. Check the console for errors from the Blockyard Inventory add-on.");
+  throw httpErr(504, installedAt > started * 1000
+    ? 'Restart the server once to turn on inventory viewing. Blockyard has updated a small add-on that loads on the next start.'
+    : "Blockyard hasn't heard from its inventory add-on yet. If the player just joined, wait a few seconds and try again; otherwise check the console for errors that mention Blockyard Inventory.");
 }
 
 // ---------------------------------------------------------------- files
@@ -962,7 +971,7 @@ route('GET', '/api/servers/:id/console', async (req, res, p) => {
     pending += tty ? chunk.toString() : demux(chunk);
     const lines = pending.split(/\r?\n/);
     pending = lines.pop();
-    for (const l of lines) emit('line', stripAnsi(l).replace(/\r/g, ''));
+    for (const l of lines) if (!/BLOCKYARD_(INV|LEFT) /.test(l)) emit('line', stripAnsi(l).replace(/\r/g, ''));
   });
   const finish = () => { clearInterval(ping); if (pending) emit('line', stripAnsi(pending)); emit('end', {}); res.end(); };
   logs.on('end', finish);

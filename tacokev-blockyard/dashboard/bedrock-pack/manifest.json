@@ -4,8 +4,16 @@
     "name": "Blockyard Inventory",
     "description": "Lets the Blockyard panel show players' inventories.",
     "uuid": "1d508c0e-83b8-4a0d-93bd-53875964000f",
-    "version": [1, 0, 0],
-    "min_engine_version": [1, 21, 0]
+    "version": [
+      1,
+      0,
+      1
+    ],
+    "min_engine_version": [
+      1,
+      21,
+      0
+    ]
   },
   "modules": [
     {
@@ -13,10 +21,17 @@
       "language": "javascript",
       "uuid": "850bcb3c-bf8b-4d78-bde2-77397c3c475b",
       "entry": "scripts/main.js",
-      "version": [1, 0, 0]
+      "version": [
+        1,
+        0,
+        1
+      ]
     }
   ],
   "dependencies": [
-    { "module_name": "@minecraft/server", "version": "1.11.0" }
+    {
+      "module_name": "@minecraft/server",
+      "version": "1.11.0"
+    }
   ]
 }

@@ -1,6 +1,7 @@
-// Blockyard Inventory: answers "/scriptevent blockyard:inv <requestId> <player name>"
-// by writing the player's inventory as one JSON line to the server console,
-// where the Blockyard panel reads it.
+// Blockyard Inventory: reports online players' inventories to the server
+// console, where the Blockyard panel reads them. /scriptevent needs cheats, so
+// instead this checks every 2 seconds and writes a line when something changes
+// (and every 4 minutes regardless), plus a line when a player leaves.
 import { system, world, EquipmentSlot } from "@minecraft/server";
 
 function itemInfo(item, slot) {
@@ -9,26 +10,19 @@ function itemInfo(item, slot) {
   if (item.nameTag) out.name = item.nameTag;
   try {
     const ench = item.getComponent("minecraft:enchantable");
-    if (ench) out.enchantments = ench.getEnchantments().map(e => ({ id: e.type.id, level: e.level }));
-  } catch (e) { /* not available in this API version */ }
+    if (ench) {
+      const list = ench.getEnchantments().map(e => ({ id: e.type.id, level: e.level }));
+      if (list.length) out.enchantments = list;
+    }
+  } catch (e) { /* not enchantable */ }
   try {
     const dur = item.getComponent("minecraft:durability");
     if (dur) { out.damage = dur.damage; out.maxDamage = dur.maxDurability; }
-  } catch (e) { /* not available */ }
+  } catch (e) { /* no durability */ }
   return out;
 }
 
-function report(requestId, data) {
-  console.warn(`BLOCKYARD_INV ${requestId} ${JSON.stringify(data)}`);
-}
-
-system.afterEvents.scriptEventReceive.subscribe(event => {
-  if (event.id !== "blockyard:inv") return;
-  const [requestId, ...rest] = event.message.trim().split(/\s+/);
-  const name = rest.join(" ").replace(/^"|"$/g, "").toLowerCase();
-  const player = world.getPlayers().find(p => p.name.toLowerCase() === name);
-  if (!player) return report(requestId, { error: "offline" });
-
+function snapshot(player) {
   const inventory = [];
   try {
     const container = player.getComponent("minecraft:inventory").container;
@@ -42,8 +36,8 @@ system.afterEvents.scriptEventReceive.subscribe(event => {
   try {
     const eq = player.getComponent("minecraft:equippable");
     const slots = { head: EquipmentSlot.Head, chest: EquipmentSlot.Chest, legs: EquipmentSlot.Legs, feet: EquipmentSlot.Feet, offhand: EquipmentSlot.Offhand };
-    for (const [key, slot] of Object.entries(slots)) {
-      const info = itemInfo(eq.getEquipment(slot), key);
+    for (const key of Object.keys(slots)) {
+      const info = itemInfo(eq.getEquipment(slots[key]), key);
       if (info) armor[key] = info;
     }
   } catch (e) { /* not available */ }
@@ -52,8 +46,30 @@ system.afterEvents.scriptEventReceive.subscribe(event => {
   try { const h = player.getComponent("minecraft:health"); stats.health = h.currentValue; stats.maxHealth = h.effectiveMax; } catch (e) { }
   try { stats.xpLevel = player.level; } catch (e) { }
   try { stats.dimension = player.dimension.id; } catch (e) { }
-  try { const l = player.location; stats.pos = [l.x, l.y, l.z].map(Math.floor); } catch (e) { }
   try { stats.gamemode = String(player.getGameMode()).toLowerCase(); } catch (e) { }
+  return { name: player.name, inventory, armor, stats };
+}
 
-  report(requestId, { name: player.name, inventory, armor, stats });
-});
+const last = new Map(); // player name -> { key, time }
+
+system.runInterval(() => {
+  const now = Date.now();
+  const online = new Set();
+  for (const player of world.getPlayers()) {
+    online.add(player.name);
+    const snap = snapshot(player);
+    const key = JSON.stringify(snap); // position is left out so walking doesn't count as a change
+    const prev = last.get(player.name);
+    if (!prev || prev.key !== key || now - prev.time > 240000) {
+      try { const l = player.location; snap.stats.pos = [l.x, l.y, l.z].map(Math.floor); } catch (e) { }
+      console.warn(`BLOCKYARD_INV ${JSON.stringify(snap)}`);
+      last.set(player.name, { key, time: now });
+    }
+  }
+  for (const name of [...last.keys()]) {
+    if (!online.has(name)) {
+      console.warn(`BLOCKYARD_LEFT ${JSON.stringify(name)}`);
+      last.delete(name);
+    }
+  }
+}, 40);

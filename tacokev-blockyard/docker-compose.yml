@@ -10,14 +10,28 @@ services:
     image: node:22-alpine
     restart: on-failure
     stop_grace_period: 30s
-    working_dir: /app
-    command: ["node", "server.js"]
-    volumes:
-      - ${APP_DATA_DIR}/dashboard:/app:ro
-      - ${APP_DATA_DIR}/data:/data
-      # Needed to create and control the per-server Minecraft containers.
-      - /var/run/docker.sock:/var/run/docker.sock
     environment:
       PORT: 3000
       DATA_DIR: /data
       HOST_DATA_DIR: ${APP_DATA_DIR}/data
+      # umbrelOS replaces only this file and umbrel-app.yml on app updates, so
+      # the panel code is fetched by version tag here (and cached in /data).
+      BLOCKYARD_VERSION: "1.0.3"
+    volumes:
+      - ${APP_DATA_DIR}/data:/data
+      # Needed to create and control the per-server Minecraft containers.
+      - /var/run/docker.sock:/var/run/docker.sock
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        D="/data/.panel/$${BLOCKYARD_VERSION}"
+        if [ ! -f "$$D/server.js" ]; then
+          echo "Downloading Blockyard $${BLOCKYARD_VERSION}..."
+          rm -rf /data/.panel && mkdir -p /data/.panel/tmp
+          wget -qO- "https://github.com/tacokev/umbrel-blockyard/archive/refs/tags/v$${BLOCKYARD_VERSION}.tar.gz" \
+            | tar -xz -C /data/.panel/tmp
+          mv /data/.panel/tmp/*/tacokev-blockyard/dashboard "$$D"
+          rm -rf /data/.panel/tmp
+        fi
+        exec node "$$D/server.js"

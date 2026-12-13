@@ -648,7 +648,7 @@ route('GET', '/api/system', async (req, res) => {
   const [cpu, mem] = await Promise.all([hostCpu(), hostMem()]);
   let disk = { total: 0, free: 0 };
   try { const st = await fsp.statfs(DATA); disk = { total: st.blocks * st.bsize, free: st.bavail * st.bsize }; } catch { /* old node */ }
-  send(res, 200, { cpu, cpus: os.cpus().length, arch: process.arch, mem, disk, addresses: hostAddrs, version: '1.0.0' });
+  send(res, 200, { cpu, cpus: os.cpus().length, arch: process.arch, mem, disk, addresses: hostAddrs, version: process.env.BLOCKYARD_VERSION || 'dev' });
 });
 
 route('GET', '/api/servers', async (req, res) => {

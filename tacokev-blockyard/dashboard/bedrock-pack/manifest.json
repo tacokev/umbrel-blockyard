@@ -1,13 +1,13 @@
 {
   "format_version": 2,
   "header": {
-    "name": "Blockyard Inventory",
-    "description": "Lets the Blockyard panel show players' inventories.",
+    "name": "Blockyard",
+    "description": "Lets the Blockyard panel show players' inventories and a live map.",
     "uuid": "1d508c0e-83b8-4a0d-93bd-53875964000f",
     "version": [
       1,
       0,
-      1
+      2
     ],
     "min_engine_version": [
       1,
@@ -24,7 +24,7 @@
       "version": [
         1,
         0,
-        1
+        2
       ]
     }
   ],

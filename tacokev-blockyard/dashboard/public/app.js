@@ -35,6 +35,11 @@ const ICON = {
   clock: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   folder: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M3 6a1 1 0 0 1 1-1h5l2 2h9a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="#e8b04a"/></svg>',
   file: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M6 3h8l4 4v14H6z" fill="none" stroke="#8a93ab" stroke-width="1.8" stroke-linejoin="round"/><path d="M14 3v4h4" fill="none" stroke="#8a93ab" stroke-width="1.8"/></svg>',
+  terminal: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M4 6l6 6-6 6M12 19h8" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  map: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+  box: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4M12 11v10" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  follow: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2"/></svg>',
   x: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   globe: '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
   phone: '<svg viewBox="0 0 24 24" width="18" height="18"><rect x="6" y="2" width="12" height="20" rx="2.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M11 18h2" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
@@ -182,7 +187,7 @@ function onRoute() {
   const prev = S.route;
   S.route = parseRoute();
   $('#sidebar').classList.remove('open');
-  if (!(prev.page === 'server' && S.route.page === 'server' && prev.id === S.route.id)) closeConsole();
+  if (!(prev.page === 'server' && S.route.page === 'server' && prev.id === S.route.id)) { closeConsole(); stopMap(); }
   if (S.route.page === 'server') {
     if (!server(S.route.id)) { refresh(); return; }
     if (prev.page !== 'server' || prev.id !== S.route.id) renderServerPage();
@@ -314,8 +319,8 @@ function renderServerHeader() {
     </div>`;
   $$('[data-p]', el).forEach(b => b.addEventListener('click', () => power(s.id, b.dataset.p)));
   $$('[data-copy]', el).forEach(b => b.addEventListener('click', () => copy(b.dataset.copy)));
-  const tabs = [['console', 'Console'], ['players', 'Players'], ['settings', 'Settings'], ['files', 'Files'], ['backups', 'Backups']];
-  $('#tabs').innerHTML = tabs.map(([k, n]) => `<a class="tab ${S.route.tab === k ? 'active' : ''}" href="#/s/${s.id}/${k}">${n}</a>`).join('');
+  const tabs = [['console', 'Console', ICON.terminal], ['players', 'Players', ICON.users], ['map', 'Live map', ICON.map], ['settings', 'Settings', ICON.gear], ['files', 'Files', ICON.folder.replace(/#e8b04a/, 'currentColor').replace(/18/g, '16')], ['backups', 'Backups', ICON.box]];
+  $('#tabs').innerHTML = tabs.map(([k, n, ic]) => `<a class="tab ${S.route.tab === k ? 'active' : ''}" href="#/s/${s.id}/${k}">${ic}<span>${n}</span></a>`).join('');
   if (S.route.tab === 'players') renderOnlinePlayers();
 }
 
@@ -323,7 +328,8 @@ function renderTab() {
   $$('#tabs .tab').forEach(t => t.classList.toggle('active', t.getAttribute('href').endsWith('/' + S.route.tab)));
   const tab = S.route.tab;
   if (tab !== 'console') closeConsole();
-  ({ console: tabConsole, players: tabPlayers, settings: tabSettings, files: tabFiles, backups: tabBackups }[tab] || tabConsole)();
+  stopMap();
+  ({ console: tabConsole, players: tabPlayers, map: tabMap, settings: tabSettings, files: tabFiles, backups: tabBackups }[tab] || tabConsole)();
 }
 
 // ---------------------------------------------------------------- console tab
@@ -641,6 +647,182 @@ async function openInventory(name) {
   }
 }
 
+// ---------------------------------------------------------------- live map tab
+const MAP = { timer: null, ro: null };
+function stopMap() {
+  if (MAP.timer) { clearInterval(MAP.timer); MAP.timer = null; }
+  if (MAP.ro) { MAP.ro.disconnect(); MAP.ro = null; }
+}
+function tabMap() {
+  const s = server(S.route.id);
+  const java = s.edition === 'java';
+  const supported = ['PAPER', 'PURPUR'].includes(s.type);
+  if (java && !supported) {
+    $('#tabBody').innerHTML = `<div class="card empty"><h2>Live map needs Paper or Purpur</h2><p>The live map uses squaremap, a plugin for Paper and Purpur servers. You can switch this server's software in Settings. Make a backup first.</p></div>`;
+    return;
+  }
+  if (java && s.livemap === false) {
+    $('#tabBody').innerHTML = `<div class="card empty"><h2>Live map is off</h2><p>Turn it on to install squaremap, which draws a live top-down map of your world.</p><button class="btn btn-primary" id="lmOn">Turn on live map</button></div>`;
+    $('#lmOn').addEventListener('click', async () => {
+      try { await api('PATCH', `servers/${s.id}`, { livemap: true }); await refresh(); toast(server(s.id).running ? 'Live map turned on. Restart the server to install it.' : 'Live map turned on'); tabMap(); } catch (e) { toast(e.message, 'err'); }
+    });
+    return;
+  }
+  if (java) {
+    $('#tabBody').innerHTML = `
+      <div class="card map-card">
+        <div class="map-toolbar">
+          <span class="muted" style="font-size:13px">Live map by squaremap. The world is drawn as players explore it.</span>
+          <span class="grow"></span>
+          <button class="btn btn-sm" id="smRender" ${s.running ? '' : 'disabled'} title="Draw every area that has been generated so far. This can take a while and uses a lot of CPU on a Raspberry Pi.">Draw full map</button>
+          <a class="btn btn-sm" href="api/servers/${s.id}/livemap/" target="_blank" rel="noopener">Open in new tab</a>
+        </div>
+        <div class="map-wrap">${s.running ? `<iframe src="api/servers/${s.id}/livemap/" title="Live map"></iframe>` : '<div class="map-empty">Start the server to see the live map.</div>'}</div>
+      </div>
+      ${s.needsRestart ? '<div class="notice warn" style="margin-top:16px"><span class="grow">Restart the server to finish installing the live map.</span></div>' : ''}`;
+    const r = $('#smRender');
+    if (r) r.addEventListener('click', async () => {
+      if (!await confirmDialog('Draw the full map?', 'squaremap will draw every area of the world that has been generated. On a Raspberry Pi this can take a while and slow the server down until it finishes.', { ok: 'Draw full map' })) return;
+      runCmd('squaremap fullrender minecraft:overworld');
+    });
+    return;
+  }
+  // Bedrock: drawn here from what the Blockyard add-on reports.
+  $('#tabBody').innerHTML = `
+    <div class="card map-card">
+      <div class="map-toolbar">
+        <select class="input input-sm" id="mapDim"><option value="overworld">Overworld</option><option value="the_end">The End</option></select>
+        <div class="map-players" id="mapPlayers"></div>
+        <span class="grow"></span>
+        <span class="faint map-coords" id="mapCoords"></span>
+        <div class="btn-group"><button class="btn btn-sm" id="mapOut" aria-label="Zoom out">−</button><button class="btn btn-sm" id="mapIn" aria-label="Zoom in">+</button></div>
+      </div>
+      <div class="map-wrap" id="mapWrap"><canvas id="mapCanvas"></canvas><div class="map-empty" id="mapEmpty"></div></div>
+    </div>
+    <p class="faint" style="font-size:12px;margin:10px 2px 0">The map fills in around players as they explore, about one chunk a second. The Nether isn't mapped because its roof hides everything from above.</p>`;
+  const st = { chunks: new Map(), players: [], since: 0, dim: 'overworld', cx: 0, cz: 0, zoom: 4, follow: null, centered: false, total: 0 };
+  const canvas = $('#mapCanvas'), wrap = $('#mapWrap'), ctx = canvas.getContext('2d');
+  let W = 0, H = 0, dpr = 1;
+  const resize = () => {
+    dpr = window.devicePixelRatio || 1;
+    W = wrap.clientWidth; H = wrap.clientHeight;
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    canvas.style.width = `${W}px`; canvas.style.height = `${H}px`;
+    draw();
+  };
+  const toScreen = (x, z) => [(x - st.cx) * st.zoom + W / 2, (z - st.cz) * st.zoom + H / 2];
+  function draw() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#0b0e14';
+    ctx.fillRect(0, 0, W, H);
+    ctx.imageSmoothingEnabled = false;
+    const size = 16 * st.zoom;
+    for (const ch of st.chunks.values()) {
+      const [sx, sy] = toScreen(ch.x * 16, ch.z * 16);
+      if (sx > W || sy > H || sx + size < 0 || sy + size < 0) continue;
+      ctx.drawImage(ch.img, sx, sy, size + 0.5, size + 0.5);
+    }
+    ctx.font = '600 12px -apple-system, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    for (const p of st.players) {
+      if (p.d !== st.dim) continue;
+      const [x, y] = toScreen(p.x + 0.5, p.z + 0.5);
+      const a = ((p.r || 0) + 180) * Math.PI / 180;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(a);
+      ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(7, 7); ctx.lineTo(0, 3); ctx.lineTo(-7, 7); ctx.closePath();
+      ctx.fillStyle = st.follow === p.n ? '#3ddc84' : '#ffffff'; ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.stroke(); ctx.fill();
+      ctx.restore();
+      const w = ctx.measureText(p.n).width + 12;
+      ctx.fillStyle = 'rgba(0,0,0,.7)'; ctx.beginPath(); ctx.roundRect(x - w / 2, y - 34, w, 20, 6); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(p.n, x, y - 20);
+    }
+    const empty = $('#mapEmpty');
+    if (empty) {
+      const msg = !s.running ? 'Start the server to see the live map.'
+        : !st.chunks.size && !st.players.length ? 'Waiting for players… The map is drawn around players once someone joins. If the server was updated, restart it once to load the map add-on.'
+        : !st.chunks.size ? 'Drawing the area around players…' : '';
+      empty.textContent = msg;
+      empty.style.display = msg ? 'grid' : 'none';
+    }
+  }
+  function renderPlayers() {
+    const el = $('#mapPlayers');
+    if (!el) return;
+    el.innerHTML = st.players.map(p => `<button class="chip ${st.follow === p.n ? 'on' : ''}" data-n="${esc(p.n)}" title="Follow ${esc(p.n)}">${ICON.follow}${esc(p.n)}${p.d !== st.dim ? ` <span class="faint">(${esc(prettyId(p.d))})</span>` : ''}</button>`).join('');
+    $$('.chip', el).forEach(b => b.addEventListener('click', () => {
+      const p = st.players.find(x => x.n === b.dataset.n);
+      st.follow = st.follow === b.dataset.n ? null : b.dataset.n;
+      if (p && st.follow) { if (p.d !== st.dim) { st.dim = p.d; $('#mapDim').value = p.d; st.chunks.clear(); st.since = 0; } st.cx = p.x; st.cz = p.z; }
+      renderPlayers(); draw();
+    }));
+  }
+  async function poll() {
+    let r;
+    try { r = await api('GET', `servers/${s.id}/map?since=${st.since}&dim=${st.dim}`); } catch { return; }
+    if (!$('#mapCanvas')) return;
+    for (const c of r.chunks || []) {
+      const bin = atob(c.c), rgba = new Uint8ClampedArray(256 * 4);
+      for (let i = 0; i < 256; i++) { rgba[i * 4] = bin.charCodeAt(i * 3); rgba[i * 4 + 1] = bin.charCodeAt(i * 3 + 1); rgba[i * 4 + 2] = bin.charCodeAt(i * 3 + 2); rgba[i * 4 + 3] = 255; }
+      const img = document.createElement('canvas');
+      img.width = img.height = 16;
+      img.getContext('2d').putImageData(new ImageData(rgba, 16, 16), 0, 0);
+      st.chunks.set(`${c.x}:${c.z}`, { x: c.x, z: c.z, img });
+    }
+    if (r.now) st.since = r.now - 15000; // overlap a little so late lines aren't missed
+    st.players = r.players || [];
+    const f = st.players.find(p => p.n === st.follow);
+    if (f && f.d === st.dim) { st.cx = f.x; st.cz = f.z; }
+    if (!st.centered) {
+      const p = st.players.find(x => x.d === st.dim);
+      const c = st.chunks.values().next().value;
+      if (p) { st.cx = p.x; st.cz = p.z; st.centered = true; } else if (c) { st.cx = c.x * 16 + 8; st.cz = c.z * 16 + 8; st.centered = true; }
+    }
+    renderPlayers();
+    draw();
+  }
+  // pan, zoom and pinch
+  const pointers = new Map();
+  let pinch = null;
+  canvas.addEventListener('pointerdown', e => { canvas.setPointerCapture(e.pointerId); pointers.set(e.pointerId, { x: e.clientX, y: e.clientY }); });
+  canvas.addEventListener('pointermove', e => {
+    const rect = canvas.getBoundingClientRect();
+    const wx = Math.floor((e.clientX - rect.left - W / 2) / st.zoom + st.cx), wz = Math.floor((e.clientY - rect.top - H / 2) / st.zoom + st.cz);
+    $('#mapCoords').textContent = `X ${wx}  Z ${wz}`;
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch) st.zoom = Math.max(0.5, Math.min(16, st.zoom * d / pinch));
+      pinch = d;
+    } else {
+      st.cx -= (e.clientX - prev.x) / st.zoom; st.cz -= (e.clientY - prev.y) / st.zoom;
+      if (st.follow) { st.follow = null; renderPlayers(); }
+    }
+    draw();
+  });
+  const up = e => { pointers.delete(e.pointerId); if (pointers.size < 2) pinch = null; };
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect(), mx = e.clientX - rect.left - W / 2, my = e.clientY - rect.top - H / 2;
+    const before = [mx / st.zoom + st.cx, my / st.zoom + st.cz];
+    st.zoom = Math.max(0.5, Math.min(16, st.zoom * (e.deltaY < 0 ? 1.2 : 1 / 1.2)));
+    st.cx = before[0] - mx / st.zoom; st.cz = before[1] - my / st.zoom;
+    draw();
+  }, { passive: false });
+  $('#mapIn').addEventListener('click', () => { st.zoom = Math.min(16, st.zoom * 1.5); draw(); });
+  $('#mapOut').addEventListener('click', () => { st.zoom = Math.max(0.5, st.zoom / 1.5); draw(); });
+  $('#mapDim').addEventListener('change', e => { st.dim = e.target.value; st.chunks.clear(); st.since = 0; st.centered = false; poll(); });
+  MAP.ro = new ResizeObserver(resize);
+  MAP.ro.observe(wrap);
+  resize();
+  poll();
+  MAP.timer = setInterval(poll, 1500);
+}
+
 // ---------------------------------------------------------------- settings tab
 const sel = (name, val, opts) => `<select class="input" name="${name}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(val) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
 const toggle = (name, val, title, desc) => `<div class="toggle-row"><div><b>${title}</b><span>${desc}</span></div><label class="switch"><input type="checkbox" name="${name}" ${val ? 'checked' : ''}><i></i></label></div>`;
@@ -658,6 +840,7 @@ function tabSettings() {
         ${java ? `<div class="field"><label>Server software</label>${sel('type', s.type, Object.entries(TYPES).map(([k, v]) => [k, v.name]))}<span class="hint">Switching software on an existing world may break plugins or mods. Make a backup first.</span></div>
         <div class="field"><label>Memory (RAM)</label><div class="range-wrap"><input type="range" name="memory" min="512" max="${memMaxMb()}" step="256" value="${s.memory}"><output>${fmtMem(s.memory)}</output></div><span class="hint">Your Umbrel has ${S.system ? fmtBytes(S.system.mem.total) : '?'} in total, shared with other apps.</span></div>` : ''}
         <div class="field full">${toggle('autostart', s.autostart !== false, 'Start automatically', 'Start this server when the Umbrel boots, and restart it if it crashes.')}</div>
+        ${java ? `<div class="field full">${toggle('livemap', s.livemap !== false && ['PAPER', 'PURPUR'].includes(s.type), 'Live map', ['PAPER', 'PURPUR'].includes(s.type) ? 'Installs squaremap, a lightweight plugin that draws a live top-down map for the Live map tab.' : 'Available with Paper or Purpur.')}</div>` : ''}
       </div></div>
 
       <div class="card settings-section"><div class="card-head"><h3>Network</h3></div><div class="card-pad form-grid">
@@ -712,7 +895,7 @@ function tabSettings() {
       },
     };
     if (java) {
-      Object.assign(body, { type: f('type').value, memory: +f('memory').value, crossplay: f('crossplay').checked });
+      Object.assign(body, { type: f('type').value, memory: +f('memory').value, crossplay: f('crossplay').checked, livemap: f('livemap').checked });
       if (f('crossplay').checked && f('bedrockPort').value) body.bedrockPort = +f('bedrockPort').value;
       Object.assign(body.settings, { pvp: f('pvp').checked, allowFlight: f('allowFlight').checked, hardcore: f('hardcore').checked, spawnProtection: +f('spawnProtection').value });
     } else body.settings.allowCheats = f('allowCheats').checked;

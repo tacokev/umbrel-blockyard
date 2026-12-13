@@ -21,6 +21,9 @@ const PUBLIC = path.join(__dirname, 'public');
 const SERVERS_DIR = path.join(DATA, 'servers');
 const BACKUPS_DIR = path.join(DATA, 'backups');
 const ASSETS_DIR = path.join(DATA, 'assets');
+const MAPS_DIR = path.join(DATA, 'maps');
+const NETWORK = 'blockyard'; // game servers and the panel share this network
+const LIVEMAP_TYPES = ['PAPER', 'PURPUR']; // squaremap is available for these
 const CONFIG = path.join(DATA, 'config.json');
 const PREFIX = 'blockyard-';
 const JAVA_BASE_PORT = 25565, BEDROCK_BASE_PORT = 19132;
@@ -237,13 +240,16 @@ function buildSpec(s) {
       HARDCORE: st.hardcore, SPAWN_PROTECTION: st.spawnProtection, ENABLE_WHITELIST: st.whitelist,
       LEVEL_TYPE: `minecraft:${st.levelType}`, SEED: st.seed || undefined,
     };
+    const projects = [];
+    if (s.livemap !== false && LIVEMAP_TYPES.includes(s.type)) projects.push('squaremap');
     if (s.crossplay && CROSSPLAY_TYPES.includes(s.type)) {
-      env.MODRINTH_PROJECTS = s.type === 'FABRIC' ? 'fabric-api,geyser,floodgate' : 'geyser,floodgate';
+      projects.push(...(s.type === 'FABRIC' ? ['fabric-api', 'geyser', 'floodgate'] : ['geyser', 'floodgate']));
       // Bedrock clients connect to the port the server advertises, so Geyser must
       // listen on the same port it is published on (see patchGeyserPort).
       ports[`${s.bedrockPort}/udp`] = {};
       bindings[`${s.bedrockPort}/udp`] = [{ HostPort: String(s.bedrockPort) }];
     }
+    if (projects.length) env.MODRINTH_PROJECTS = projects.join(',');
     ports['25565/tcp'] = {};
     bindings['25565/tcp'] = [{ HostPort: String(s.port) }];
   } else {
@@ -281,6 +287,7 @@ function buildSpec(s) {
       Binds: [`${HOST_DATA}/servers/${s.id}:/data`],
       PortBindings: bindings,
       RestartPolicy: { Name: s.autostart === false ? 'no' : 'unless-stopped' },
+      NetworkMode: NETWORK,
       LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
     },
   };
@@ -353,6 +360,7 @@ function watchGeyserConfig(s) {
 }
 async function startServer(s) {
   await ensureImage(s);
+  await networkReady;
   if (s.edition === 'bedrock') {
     await hostAddrsReady; // needed for SERVER_UDP_PORTS
     await ensureBedrockPack(s).catch(e => console.error(`[${s.id}] could not install inventory add-on:`, e.message));
@@ -429,9 +437,12 @@ async function onlinePlayers(s, info) {
   if (s.edition === 'java') {
     const listed = await javaListPlayers(s).catch(() => null);
     if (listed) return listed;
+  } else {
+    const t = trackers.get(s.id);
+    if (t && Date.now() - t.playersAt < 30000) return t.players.map(p => p.n);
   }
   const since = Math.floor(new Date(info.State.StartedAt).getTime() / 1000);
-  const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}&tail=20000`);
+  const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}&tail=5000`);
   const text = stripAnsi((await readAll(res)).toString());
   const online = new Set();
   for (const raw of text.split(/\r?\n/)) {
@@ -756,7 +767,7 @@ async function javaInventory(s, name) {
 // (bedrock-pack/) answers a /scriptevent with a JSON line in the console.
 const PACK_SRC = path.join(__dirname, 'bedrock-pack');
 const PACK_ID = '1d508c0e-83b8-4a0d-93bd-53875964000f';
-const PACK_VERSION = [1, 0, 1];
+const PACK_VERSION = [1, 0, 2];
 async function ensureBedrockPack(s) {
   await fsp.cp(PACK_SRC, path.join(serverDir(s), 'behavior_packs', 'blockyard_inventory'), { recursive: true, force: true });
   const level = (await readProps(s))['level-name'] || 'Bedrock level';
@@ -776,6 +787,9 @@ async function bedrockInventory(s, name) {
   const info = await inspect(cname(s));
   if (!info || !info.State.Running) throw httpErr(409, 'Start the server to see Bedrock inventories.');
   // The add-on writes a fresh line at least every 4 minutes, so 5 minutes of logs is enough.
+  const t = trackers.get(s.id);
+  const known = t && t.inv.get(name.toLowerCase());
+  if (known) return { edition: 'bedrock', live: true, savedAt: known.at, ender: null, ...known.data };
   const started = Math.floor(new Date(info.State.StartedAt).getTime() / 1000);
   const since = Math.max(started, Math.floor(Date.now() / 1000) - 300);
   const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?stdout=1&stderr=1&since=${since}`);
@@ -916,6 +930,201 @@ function iconFile(id) {
   return hit;
 }
 
+// ---------------------------------------------------------------- network
+// A private network shared by the panel and the game servers, so the panel can
+// reach squaremap's web server inside Java containers.
+async function ensureNetwork() {
+  try { await docker('GET', `/networks/${NETWORK}`); } catch (e) {
+    if (e.status !== 404) throw e;
+    await docker('POST', '/networks/create', { Name: NETWORK, Driver: 'bridge', Labels: { 'blockyard.network': '1' } });
+  }
+  await docker('POST', `/networks/${NETWORK}/connect`, { Container: os.hostname() }).catch(e => {
+    if (!/already exists|already connected|endpoint with name/i.test(e.message)) throw e;
+  });
+}
+let networkReady = Promise.resolve();
+
+// ---------------------------------------------------------------- Bedrock tracker
+// Follows each running Bedrock server's console for lines from the Blockyard
+// add-on: inventories, player positions and sampled terrain.
+const trackers = new Map();
+const mapFile = s => path.join(MAPS_DIR, `${s.id}.json`);
+function lineTime(line) {
+  const m = /\[(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/.exec(line);
+  return m ? new Date(`${m[1]}T${m[2]}`).getTime() : Date.now();
+}
+function handleTrackerLine(t, line) {
+  const at = line.indexOf('BLOCKYARD_');
+  if (at === -1) return;
+  const sp = line.indexOf(' ', at);
+  if (sp === -1) return;
+  const kind = line.slice(at + 10, sp);
+  let data;
+  try { data = JSON.parse(line.slice(sp + 1)); } catch { return; }
+  const time = lineTime(line);
+  if (kind === 'INV' && data && data.name) t.inv.set(String(data.name).toLowerCase(), { data, at: time });
+  else if (kind === 'LEFT') t.inv.delete(String(data).toLowerCase());
+  else if (kind === 'POS' && Array.isArray(data)) { t.players = data; t.playersAt = time; }
+  else if (kind === 'CHUNK' && data && Array.isArray(data.p) && Array.isArray(data.i) && data.i.length === 256) {
+    t.chunks[`${data.d}:${data.x}:${data.z}`] = { p: data.p, i: data.i, h: data.h, at: time };
+    t.dirty = true;
+  }
+}
+function getTracker(s) {
+  let t = trackers.get(s.id);
+  if (!t) {
+    t = { players: [], playersAt: 0, inv: new Map(), chunks: {}, dirty: false, streaming: false, loaded: false };
+    try { t.chunks = JSON.parse(fs.readFileSync(mapFile(s), 'utf8')); } catch { /* no map yet */ }
+    t.loaded = true;
+    trackers.set(s.id, t);
+  }
+  return t;
+}
+async function runTracker(s) {
+  const t = getTracker(s);
+  if (t.streaming) return;
+  const info = await inspect(cname(s));
+  if (!info || !info.State.Running) return;
+  t.streaming = true;
+  try {
+    const since = Math.floor(new Date(info.State.StartedAt).getTime() / 1000);
+    const res = await dockerRaw('GET', `/containers/${cname(s)}/logs?follow=1&stdout=1&stderr=1&since=${since}`);
+    let pending = '';
+    res.on('data', chunk => {
+      pending += info.Config.Tty ? chunk.toString() : demux(chunk);
+      const lines = pending.split(/\r?\n/);
+      pending = lines.pop();
+      for (const l of lines) handleTrackerLine(t, stripAnsi(l));
+    });
+    const done = () => { t.streaming = false; };
+    res.on('end', done);
+    res.on('error', done);
+  } catch (e) { t.streaming = false; }
+}
+async function saveMaps() {
+  for (const s of store.servers) {
+    const t = trackers.get(s.id);
+    if (!t || !t.dirty) continue;
+    t.dirty = false;
+    await fsp.mkdir(MAPS_DIR, { recursive: true });
+    await fsp.writeFile(mapFile(s) + '.tmp', JSON.stringify(t.chunks));
+    await fsp.rename(mapFile(s) + '.tmp', mapFile(s));
+  }
+}
+
+// ---------------------------------------------------------------- block colors
+// Map colors are the average color of each block's texture (from the icons
+// downloaded from Mojang), with fixed colors for biome-tinted blocks.
+function pngAverage(buf) {
+  if (buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) return null;
+  let o = 8, w = 0, h = 0, depth = 8, ctype = 6, palette = null, trns = null;
+  const idat = [];
+  while (o + 8 <= buf.length) {
+    const len = buf.readUInt32BE(o), type = buf.toString('ascii', o + 4, o + 8), data = buf.subarray(o + 8, o + 8 + len);
+    if (type === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); depth = data[8]; ctype = data[9]; if (data[12]) return null; }
+    else if (type === 'PLTE') palette = data;
+    else if (type === 'tRNS') trns = data;
+    else if (type === 'IDAT') idat.push(data);
+    else if (type === 'IEND') break;
+    o += 12 + len;
+  }
+  const channels = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }[ctype];
+  if (!channels || !w || !h || (ctype !== 3 && depth !== 8)) return null;
+  const bpp = Math.max(1, (channels * depth) >> 3), stride = Math.ceil((w * channels * depth) / 8);
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const px = Buffer.alloc(stride * h);
+  let prev = Buffer.alloc(stride);
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)], line = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)), cur = px.subarray(y * stride, (y + 1) * stride);
+    for (let i = 0; i < stride; i++) {
+      const a = i >= bpp ? cur[i - bpp] : 0, b = prev[i], c = i >= bpp ? prev[i - bpp] : 0;
+      let v = line[i];
+      if (f === 1) v += a; else if (f === 2) v += b; else if (f === 3) v += (a + b) >> 1;
+      else if (f === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      cur[i] = v & 255;
+    }
+    prev = cur;
+  }
+  let R = 0, G = 0, B = 0, n = 0;
+  for (let y = 0; y < Math.min(h, w); y++) { // first frame of animated textures
+    for (let x = 0; x < w; x++) {
+      let r, g, bl, al = 255;
+      if (ctype === 6) { const i = y * stride + x * 4; r = px[i]; g = px[i + 1]; bl = px[i + 2]; al = px[i + 3]; }
+      else if (ctype === 2) { const i = y * stride + x * 3; r = px[i]; g = px[i + 1]; bl = px[i + 2]; }
+      else if (ctype === 4) { const i = y * stride + x * 2; r = g = bl = px[i]; al = px[i + 1]; }
+      else if (ctype === 0) { r = g = bl = px[y * stride + x]; }
+      else {
+        const byte = px[y * stride + ((x * depth) >> 3)], shift = 8 - depth - ((x * depth) & 7), idx = (byte >> shift) & ((1 << depth) - 1);
+        if (!palette || idx * 3 + 2 >= palette.length) continue;
+        r = palette[idx * 3]; g = palette[idx * 3 + 1]; bl = palette[idx * 3 + 2]; al = trns && idx < trns.length ? trns[idx] : 255;
+      }
+      if (al < 128) continue;
+      R += r; G += g; B += bl; n++;
+    }
+  }
+  return n ? [R / n, G / n, B / n].map(Math.round) : null;
+}
+const FIXED_COLORS = {
+  water: [52, 95, 218], flowing_water: [52, 95, 218], lava: [207, 92, 20], flowing_lava: [207, 92, 20],
+  grass_block: [106, 160, 70], grass: [106, 160, 70], short_grass: [96, 150, 64], tall_grass: [96, 150, 64], fern: [88, 140, 60], large_fern: [88, 140, 60],
+  vine: [70, 120, 40], lily_pad: [50, 120, 40], snow: [245, 250, 252], snow_layer: [245, 250, 252], powder_snow: [240, 245, 250],
+  ice: [150, 180, 240], packed_ice: [140, 170, 230], blue_ice: [120, 160, 240], air: [0, 0, 0],
+};
+const colorCache = new Map();
+function blockColor(id) {
+  const name = String(id).replace(/^minecraft:/, '');
+  if (colorCache.has(name)) return colorCache.get(name);
+  let c = FIXED_COLORS[name];
+  if (!c && /leaves$/.test(name)) c = /cherry/.test(name) ? [228, 170, 200] : /azalea/.test(name) ? [90, 130, 50] : [56, 118, 38];
+  if (!c && icons.status === 'ready' && /^[a-z0-9_]+$/.test(name)) {
+    for (const cand of [`block/${name}_top`, `block/${name}`, `block/${name.replace(/_(slab|stairs|wall|fence)$/, '')}`, `block/${name.replace(/_(slab|stairs)$/, '')}s`, `block/${name}_side`, `item/${name}`]) {
+      const f = path.join(icons.dir, `${cand}.png`);
+      if (fs.existsSync(f)) { try { c = pngAverage(fs.readFileSync(f)); } catch { c = null; } if (c) break; }
+    }
+  }
+  if (!c) { // stable made-up color so unknown blocks are still distinguishable
+    const hsh = crypto.createHash('md5').update(name).digest();
+    c = [90 + (hsh[0] % 80), 90 + (hsh[1] % 80), 90 + (hsh[2] % 80)];
+  }
+  if (icons.status === 'ready') colorCache.set(name, c);
+  return c;
+}
+function chunkPixels(ch) {
+  const out = Buffer.alloc(256 * 3);
+  const colors = ch.p.map(blockColor);
+  for (let z = 0; z < 16; z++) {
+    for (let x = 0; x < 16; x++) {
+      const i = z * 16 + x;
+      const c = colors[ch.i[i]] || [0, 0, 0];
+      // Shade by height difference with the block to the north, like in-game maps.
+      let k = 1;
+      if (ch.h && z > 0) { const d = ch.h[i] - ch.h[i - 16]; k = d > 0 ? 1.12 : d < 0 ? 0.82 : 1; }
+      out[i * 3] = Math.min(255, c[0] * k); out[i * 3 + 1] = Math.min(255, c[1] * k); out[i * 3 + 2] = Math.min(255, c[2] * k);
+    }
+  }
+  return out.toString('base64');
+}
+function mapKind(s) {
+  if (s.edition === 'bedrock') return 'bedrock';
+  if (LIVEMAP_TYPES.includes(s.type)) return s.livemap === false ? 'off' : 'squaremap';
+  return 'unsupported';
+}
+function proxySquaremap(s, rest, url, req, res) {
+  const preq = http.request({ host: cname(s), port: 8080, path: '/' + rest + url.search, method: 'GET', headers: { accept: req.headers.accept || '*/*' }, timeout: 10000 }, pres => {
+    const headers = {};
+    for (const k of ['content-type', 'content-length', 'cache-control', 'last-modified', 'etag']) if (pres.headers[k]) headers[k] = pres.headers[k];
+    res.writeHead(pres.statusCode, headers);
+    pres.pipe(res);
+  });
+  preq.on('timeout', () => preq.destroy(new Error('timeout')));
+  preq.on('error', () => {
+    if (res.headersSent) return res.end();
+    res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end('<!doctype html><body style="background:#0b0f17;color:#9aa3b8;font:15px system-ui;display:grid;place-items:center;height:100vh;margin:0;text-align:center"><div><b style="color:#e7eaf3">The live map isn\'t available yet.</b><br>It starts with the server. If you just turned it on, restart the server and give it a minute.</div></body>');
+  });
+  preq.end();
+}
+
 // ---------------------------------------------------------------- files
 function safePath(s, rel) {
   const root = serverDir(s);
@@ -1031,6 +1240,7 @@ route('PATCH', '/api/servers/:id', async (req, res, p) => {
   }
   if ('type' in b && s.edition === 'java' && JAVA_TYPES.includes(b.type)) s.type = b.type;
   if ('autostart' in b) s.autostart = !!b.autostart;
+  if ('livemap' in b) s.livemap = !!b.livemap;
   const used = usedPorts(s.id);
   if ('port' in b) {
     const port = parseInt(b.port, 10);
@@ -1107,7 +1317,7 @@ route('GET', '/api/servers/:id/console', async (req, res, p) => {
     pending += tty ? chunk.toString() : demux(chunk);
     const lines = pending.split(/\r?\n/);
     pending = lines.pop();
-    for (const l of lines) if (!/BLOCKYARD_(INV|LEFT) /.test(l)) emit('line', stripAnsi(l).replace(/\r/g, ''));
+    for (const l of lines) if (!/BLOCKYARD_(INV|LEFT|POS|CHUNK) /.test(l)) emit('line', stripAnsi(l).replace(/\r/g, ''));
   });
   const finish = () => { clearInterval(ping); if (pending) emit('line', stripAnsi(pending)); emit('end', {}); res.end(); };
   logs.on('end', finish);
@@ -1140,6 +1350,24 @@ route('GET', '/api/icon', async (req, res, p, url) => {
   const data = await fsp.readFile(file);
   res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'public, max-age=604800' });
   res.end(data);
+});
+
+route('GET', '/api/servers/:id/map', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  const kind = mapKind(s);
+  if (kind !== 'bedrock') return send(res, 200, { kind });
+  const t = getTracker(s);
+  const since = +url.searchParams.get('since') || 0;
+  const dim = (url.searchParams.get('dim') || 'overworld').replace(/[^a-z_]/g, '');
+  const chunks = [];
+  for (const [key, ch] of Object.entries(t.chunks)) {
+    if (ch.at <= since) continue;
+    const [d, x, z] = key.split(':');
+    if (d !== dim) continue;
+    chunks.push({ x: +x, z: +z, c: chunkPixels(ch) });
+  }
+  const fresh = Date.now() - t.playersAt < 30000;
+  send(res, 200, { kind, now: Date.now(), chunks, players: fresh ? t.players : [], iconsReady: icons.status === 'ready', total: Object.keys(t.chunks).length });
 });
 
 route('GET', '/api/servers/:id/players/:name/inventory', async (req, res, p) => {
@@ -1263,9 +1491,20 @@ async function main() {
   if (ensureUdpRanges() || migrated) await saveStore();
   hostCpu().catch(() => {});
   hostAddrsReady = detectHostAddrs();
+  networkReady = ensureNetwork().catch(e => console.error('Could not set up the Blockyard network:', e.message));
+  setInterval(() => {
+    for (const s of store.servers) if (s.edition === 'bedrock') runTracker(s).catch(() => {});
+    saveMaps().catch(e => console.error('Saving maps failed:', e.message));
+  }, 5000);
   http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
+      const lm = /^\/api\/servers\/([^/]+)\/livemap(\/.*)?$/.exec(url.pathname);
+      if (lm && req.method === 'GET') {
+        const s = getServer(decodeURIComponent(lm[1]));
+        if (!lm[2]) { res.writeHead(302, { Location: `${url.pathname}/` }); return res.end(); }
+        return proxySquaremap(s, lm[2].slice(1), url, req, res);
+      }
       if (url.pathname.startsWith('/api/')) {
         for (const r of routes) {
           if (r.method !== req.method) continue;

@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.4.3"
+version: "1.5.0"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Armor trims are no longer shown in the inventory viewer. Armor and elytra still show on the player."
+releaseNotes: "Server icons: Java servers now show the Blockyard logo in players' multiplayer list, and you can pick your own picture under Settings, Appearance. Blockyard crops and resizes it for you. An icon that came with an imported world is kept."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

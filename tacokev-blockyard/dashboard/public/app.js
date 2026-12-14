@@ -1026,7 +1026,21 @@ function tabSettings() {
             ${s.background ? '<button type="button" class="btn btn-sm btn-ghost" id="bgRemove">Remove</button>' : ''}
           </div>
         </div>
-      </div></div>
+      </div>
+      ${java ? `<div class="card-pad bg-setting" style="border-top:1px solid var(--border)">
+        <div class="mc-listing">
+          <img src="api/servers/${s.id}/server-icon?v=${s.icon ? s.icon.at : 0}" alt="" width="64" height="64">
+          <div><div class="mc-listing-name">${esc(s.name)}</div><div class="mc-listing-motd">${esc(st.motd || 'A Minecraft Server')}</div></div>
+        </div>
+        <div class="bg-copy">
+          <b>Server icon</b>
+          <div class="muted" style="font-size:13px;margin:4px 0 12px">The picture Java players see next to this server in their multiplayer list. Pick any image: Blockyard crops it to a square and shrinks it to the 64 × 64 pixels Minecraft needs. Players see the new icon after the server restarts.</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <label class="btn btn-sm btn-primary">Change icon<input type="file" id="iconFile" accept="image/png,image/jpeg,image/gif,image/webp" hidden></label>
+            ${s.icon && s.icon.custom ? '<button type="button" class="btn btn-sm btn-ghost" id="iconReset">Use the Blockyard icon</button>' : ''}
+          </div>
+        </div>
+      </div>` : ''}</div>
 
       <div class="card settings-section" style="border-color:rgba(255,92,108,.3)"><div class="card-head"><h3 style="color:#ff8c97">Danger zone</h3></div><div class="card-pad" style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap">
         <div><b>Delete this server</b><div class="muted" style="font-size:13px">Removes the server. You choose whether its world and backups are deleted too.</div></div>
@@ -1066,6 +1080,45 @@ function tabSettings() {
       await api('PUT', `servers/${s.id}/background`, file, { raw: true });
       await refresh();
       toast('Background updated');
+      tabSettings();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  // Server icon: crop the picked image to a centred square and shrink it to
+  // 64x64 in halves, which keeps it sharp, then upload the PNG.
+  const iconIn = $('#iconFile');
+  if (iconIn) iconIn.addEventListener('change', async e => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const url = URL.createObjectURL(file);
+      const img = await new Promise((ok, bad) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => bad(new Error("That file isn't an image Blockyard can read.")); i.src = url; });
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      let c = document.createElement('canvas');
+      c.width = c.height = Math.max(64, side);
+      c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      while (c.width > 64) {
+        const n = document.createElement('canvas');
+        n.width = n.height = Math.max(64, Math.floor(c.width / 2));
+        const x = n.getContext('2d');
+        x.imageSmoothingQuality = 'high';
+        x.drawImage(c, 0, 0, n.width, n.height);
+        c = n;
+      }
+      const png = await new Promise(ok => c.toBlob(ok, 'image/png'));
+      toast('Uploading icon…');
+      await api('PUT', `servers/${s.id}/server-icon`, png, { raw: true });
+      await refresh();
+      toast(server(s.id).running ? 'Icon saved. Restart the server to show it.' : 'Icon saved');
+      tabSettings();
+    } catch (err) { toast(err.message, 'err'); }
+  });
+  const iconReset = $('#iconReset');
+  if (iconReset) iconReset.addEventListener('click', async () => {
+    try {
+      await api('DELETE', `servers/${s.id}/server-icon`);
+      await refresh();
+      toast(server(s.id).running ? 'Back to the Blockyard icon. Restart the server to show it.' : 'Back to the Blockyard icon');
       tabSettings();
     } catch (err) { toast(err.message, 'err'); }
   });

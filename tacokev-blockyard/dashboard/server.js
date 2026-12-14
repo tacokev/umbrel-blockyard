@@ -426,6 +426,7 @@ async function startServer(s) {
   const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;
   if (crossplay) await patchGeyserPort(s).catch(() => {});
   if (mapKind(s) === 'bluemap') await ensureBlueMapConfig(s).catch(e => console.error(`[${s.id}] could not prepare BlueMap:`, e.message));
+  if (s.edition === 'java') await ensureServerIcon(s).catch(e => console.error(`[${s.id}] could not set the server icon:`, e.message));
   const info = await ensureContainer(s);
   if (!info.State.Running) await docker('POST', `/containers/${cname(s)}/start`);
   if (crossplay) watchGeyserConfig(s);
@@ -1606,6 +1607,56 @@ route('GET', '/api/icon', async (req, res, p, url) => {
   const data = await fsp.readFile(file);
   res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'public, max-age=604800' });
   res.end(data);
+});
+
+// The picture Java players see next to the server in their server list: a
+// 64x64 PNG named server-icon.png in the server folder, read when the server
+// starts. Servers get the Blockyard logo until the owner picks their own;
+// an icon that came with an imported world is kept.
+const DEFAULT_ICON = path.join(__dirname, 'default-server-icon.png');
+const serverIconFile = s => path.join(serverDir(s), 'server-icon.png');
+async function writeServerIcon(s, data) {
+  await fsp.mkdir(serverDir(s), { recursive: true });
+  await fsp.writeFile(serverIconFile(s), data);
+  await fsp.chown(serverIconFile(s), 1000, 1000).catch(() => {});
+}
+async function ensureServerIcon(s) {
+  const cur = await fsp.readFile(serverIconFile(s)).catch(() => null);
+  if (!cur) {
+    await writeServerIcon(s, await fsp.readFile(DEFAULT_ICON));
+    if (!s.icon || s.icon.custom) { s.icon = { custom: false, at: Date.now() }; await saveStore(); }
+  } else if (!s.icon) { // first time we look: remember whether it's ours
+    s.icon = { custom: !cur.equals(await fsp.readFile(DEFAULT_ICON)), at: Date.now() };
+    await saveStore();
+  }
+}
+const pngSize = b => (b.length > 24 && b.readUInt32BE(0) === 0x89504e47 && b.toString('latin1', 12, 16) === 'IHDR' ? [b.readUInt32BE(16), b.readUInt32BE(20)] : null);
+route('GET', '/api/servers/:id/server-icon', async (req, res, p) => {
+  const s = getServer(p.id);
+  if (s.edition !== 'java') throw httpErr(404, 'Bedrock servers have no server icon');
+  const data = await fsp.readFile(serverIconFile(s)).catch(() => fsp.readFile(DEFAULT_ICON));
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'private, max-age=31536000' });
+  res.end(data);
+});
+route('PUT', '/api/servers/:id/server-icon', async (req, res, p) => {
+  const s = getServer(p.id);
+  if (s.edition !== 'java') throw httpErr(400, 'Bedrock servers have no server icon');
+  const data = await readBody(req, 512 * 1024);
+  const size = pngSize(data);
+  if (!size) throw httpErr(415, 'The server icon must be a PNG image.');
+  if (size[0] !== 64 || size[1] !== 64) throw httpErr(400, 'The server icon must be exactly 64 by 64 pixels.');
+  await writeServerIcon(s, data);
+  s.icon = { custom: true, at: Date.now() };
+  await saveStore();
+  send(res, 200, await publicServer(s));
+});
+route('DELETE', '/api/servers/:id/server-icon', async (req, res, p) => {
+  const s = getServer(p.id);
+  if (s.edition !== 'java') throw httpErr(400, 'Bedrock servers have no server icon');
+  await writeServerIcon(s, await fsp.readFile(DEFAULT_ICON));
+  s.icon = { custom: false, at: Date.now() };
+  await saveStore();
+  send(res, 200, await publicServer(s));
 });
 
 // Custom background image for a server, uploaded by the owner.

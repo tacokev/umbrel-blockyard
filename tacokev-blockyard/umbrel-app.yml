@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.4.1"
+version: "1.4.2"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "In the inventory viewer, players now wear their armor like in game, dyed leather armor shows its real colour, and the enchantment shimmer moves at the game's gentle pace."
+releaseNotes: "In the inventory viewer, players now show their elytra and armor trims in the trim's material colours, trimmed armor icons match the game, and tooltips list the trim like in game."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

@@ -485,3 +485,11 @@ h1 { font-size: 24px; font-weight: 700; }
 .drop:hover, .drop.over { border-color: var(--accent); background: rgba(61,220,132,.05); }
 .drop svg { width: 30px; height: 30px; color: var(--accent); }
 .drop .faint { font-size: 13px; max-width: 420px; }
+
+/* ---------- inventory, drawn like the game ---------- */
+.mc-screen-wrap { display: flex; flex-direction: column; align-items: center; }
+.mc-screen { display: block; width: min(100%, 528px); height: auto; image-rendering: pixelated; image-rendering: crisp-edges; cursor: default; touch-action: manipulation; }
+.mc-hud { width: min(100%, 546px); margin-bottom: 8px; }
+.mc-floattip { position: fixed; z-index: 1000; display: none; pointer-events: none; }
+.mc-floattip canvas { display: block; image-rendering: pixelated; height: auto; }
+@media (max-width: 800px) { .mc-hud { width: min(100%, 528px); } }

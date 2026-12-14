@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.3.0"
+version: "1.4.0"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Import an existing Java world: click Create server, then Import an existing world, and upload a zip of a world, a server folder or a backup from another host. Blockyard brings over the whitelist, operators and settings, and upgrades the world to the version you pick."
+releaseNotes: "The inventory viewer now looks like the game's own inventory screen: real 3D blocks and items, the player's skin, the enchantment shimmer, durability bars and the game's tooltips. The first time you open it, Blockyard downloads Minecraft's textures from Mojang (about 40 MB)."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

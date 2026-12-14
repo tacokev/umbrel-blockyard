@@ -1012,48 +1012,32 @@ const fetchJson = url => fetchUrl(url, (res, _len, resolve, reject) => readAll(r
 const fetchText = url => fetchUrl(url, (res, _len, resolve, reject) => readAll(res).then(b => resolve(b.toString()), reject));
 const fetchFile = (url, dest, onProgress) => fetchUrl(url, (res, len, resolve, reject) => {
   let got = 0;
-  res.on('data', c => { got += c.length; if (len) onProgress(got / len); });
+  res.on("data", c => { got += c.length; if (len && onProgress) onProgress(got / len); });
   const out = fs.createWriteStream(dest);
   res.pipe(out);
   out.on('finish', resolve);
   out.on('error', reject);
 });
-async function extractTextures(zipPath, outDir) {
-  const fh = await fsp.open(zipPath, 'r');
-  try {
-    const { size } = await fh.stat();
-    const tailLen = Math.min(size, 65557);
-    const tail = Buffer.alloc(tailLen);
-    await fh.read(tail, 0, tailLen, size - tailLen);
-    let eocd = -1;
-    for (let i = tailLen - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
-    if (eocd < 0) throw new Error('The downloaded client is not a valid archive');
-    const cd = Buffer.alloc(tail.readUInt32LE(eocd + 12));
-    await fh.read(cd, 0, cd.length, tail.readUInt32LE(eocd + 16));
-    const entries = [];
-    for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50;) {
-      const nameLen = cd.readUInt16LE(p + 28), extraLen = cd.readUInt16LE(p + 30), commentLen = cd.readUInt16LE(p + 32);
-      const name = cd.toString('utf8', p + 46, p + 46 + nameLen);
-      const m = /^assets\/minecraft\/textures\/(item|block)\/([a-z0-9_]+)\.png$/.exec(name);
-      if (m) entries.push({ dir: m[1], file: m[2], method: cd.readUInt16LE(p + 10), csize: cd.readUInt32LE(p + 20), offset: cd.readUInt32LE(p + 42) });
-      p += 46 + nameLen + extraLen + commentLen;
-    }
-    await fsp.mkdir(path.join(outDir, 'item'), { recursive: true });
-    await fsp.mkdir(path.join(outDir, 'block'), { recursive: true });
-    const lh = Buffer.alloc(30);
-    for (const e of entries) {
-      await fh.read(lh, 0, 30, e.offset);
-      const data = Buffer.alloc(e.csize);
-      await fh.read(data, 0, e.csize, e.offset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28));
-      await fsp.writeFile(path.join(outDir, e.dir, `${e.file}.png`), e.method === 8 ? zlib.inflateRawSync(data) : data);
-    }
-    return entries.length;
-  } finally { await fh.close(); }
+// The game's own assets, from Mojang's client download: textures, block and
+// item models, item definitions and English names. Used to draw items and
+// the inventory screen the way the game does. Never bundled with Blockyard.
+const ASSET_FORMAT = 2; // bump to re-extract with a different file set
+const ASSET_RE = /^assets\/minecraft\/(textures\/[a-z0-9_\/.\-]+\.png|models\/[a-z0-9_\/.\-]+\.json|items\/[a-z0-9_\/.\-]+\.json|lang\/en_us\.json)$/;
+async function extractAssets(zipPath, outDir, onProgress) {
+  const entries = (await readZipIndex(zipPath)).filter(e => ASSET_RE.test(e.name));
+  let n = 0;
+  for (const e of entries) {
+    const rel = ASSET_RE.exec(e.name)[1];
+    await extractZipEntry(zipPath, e, path.join(outDir, rel));
+    if (++n % 200 === 0 && onProgress) onProgress(n / entries.length);
+  }
+  return n;
 }
 async function findIcons() {
   try {
     for (const v of await fsp.readdir(ASSETS_DIR)) {
-      if (fs.existsSync(path.join(ASSETS_DIR, v, 'complete'))) Object.assign(icons, { status: 'ready', version: v, dir: path.join(ASSETS_DIR, v), progress: 1 });
+      const d = path.join(ASSETS_DIR, v);
+      if (fs.existsSync(path.join(d, 'complete')) && fs.existsSync(path.join(d, `format-${ASSET_FORMAT}`))) Object.assign(icons, { status: 'ready', version: v.replace(/-f\d+$/, ''), dir: d, tex: path.join(d, 'textures'), progress: 1 });
     }
   } catch { /* none yet */ }
 }
@@ -1066,12 +1050,15 @@ async function downloadIcons() {
     const manifest = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
     const version = manifest.latest.release;
     const meta = await fetchJson(manifest.versions.find(v => v.id === version).url);
-    await fetchFile(meta.downloads.client.url, tmp, f => { icons.progress = f * 0.95; });
-    const dir = path.join(ASSETS_DIR, version);
+    await fetchFile(meta.downloads.client.url, tmp, f => { icons.progress = f * 0.8; });
+    const dir = path.join(ASSETS_DIR, `${version}-f${ASSET_FORMAT}`);
     await fsp.rm(dir, { recursive: true, force: true });
-    const n = await extractTextures(tmp, dir);
+    const n = await extractAssets(tmp, dir, f => { icons.progress = 0.8 + f * 0.2; });
+    await fsp.writeFile(path.join(dir, `format-${ASSET_FORMAT}`), '');
     await fsp.writeFile(path.join(dir, 'complete'), String(n));
-    Object.assign(icons, { status: 'ready', version, dir, progress: 1 });
+    // Older downloads are no longer needed.
+    for (const old of await fsp.readdir(ASSETS_DIR)) if (old !== path.basename(dir) && old !== 'client.jar.part') await fsp.rm(path.join(ASSETS_DIR, old), { recursive: true, force: true });
+    Object.assign(icons, { status: 'ready', version, dir, tex: path.join(dir, 'textures'), progress: 1 });
     iconCache.clear();
     console.log(`Item icons ready (${n} textures from Minecraft ${version})`);
   } catch (e) {
@@ -1096,7 +1083,7 @@ function iconFile(id) {
   if (/_hyphae$/.test(name)) bases.push(name.replace(/_hyphae$/, '_stem'));
   const candidates = [];
   for (const b of bases) candidates.push(`item/${b}`, `item/${b}_00`, `item/${b}_standby`, `block/${b}`, `block/${b}_front`, `block/${b}_side`, `block/${b}_top`, `block/${b}_0`);
-  const hit = candidates.map(c => path.join(icons.dir, `${c}.png`)).find(f => fs.existsSync(f)) || null;
+  const hit = candidates.map(c => path.join(icons.tex, `${c}.png`)).find(f => fs.existsSync(f)) || null;
   iconCache.set(name, hit);
   return hit;
 }
@@ -1249,7 +1236,7 @@ function blockColor(id) {
   if (!c && /leaves$/.test(name)) c = /cherry/.test(name) ? [228, 170, 200] : /azalea/.test(name) ? [90, 130, 50] : [56, 118, 38];
   if (!c && icons.status === 'ready' && /^[a-z0-9_]+$/.test(name)) {
     for (const cand of [`block/${name}_top`, `block/${name}`, `block/${name.replace(/_(slab|stairs|wall|fence)$/, '')}`, `block/${name.replace(/_(slab|stairs)$/, '')}s`, `block/${name}_side`, `item/${name}`]) {
-      const f = path.join(icons.dir, `${cand}.png`);
+      const f = path.join(icons.tex, `${cand}.png`);
       if (fs.existsSync(f)) { try { c = pngAverage(fs.readFileSync(f)); } catch { c = null; } if (c) break; }
     }
   }
@@ -1553,6 +1540,62 @@ route('GET', '/api/servers/:id/stats', async (req, res, p) => {
 
 route('GET', '/api/icons', async (req, res) => send(res, 200, { status: icons.status, progress: icons.progress, version: icons.version, error: icons.error }));
 route('POST', '/api/icons', async (req, res) => { downloadIcons(); send(res, 202, { ok: true }); });
+// The game's assets, as extracted above: /api/mc/asset/textures/block/stone.png
+async function serveAsset(rel, res) {
+  if (icons.status !== 'ready') throw httpErr(404, 'Game assets not downloaded yet');
+  if (!/^(textures|models|items|lang)\/[a-z0-9_\/.\-]+\.(png|json)$/.test(rel) || rel.includes('..')) throw httpErr(400, 'Bad path');
+  const data = await fsp.readFile(path.join(icons.dir, rel)).catch(() => { throw httpErr(404, 'Not found'); });
+  res.writeHead(200, { 'Content-Type': rel.endsWith('.png') ? 'image/png' : 'application/json', 'Content-Length': data.length, 'Cache-Control': 'private, max-age=86400' });
+  res.end(data);
+}
+
+// A player's skin for the inventory view: Java players from Mojang, Bedrock
+// players who joined through Geyser from GeyserMC. Cached for a day.
+const SKINS_DIR = path.join(DATA, 'skins');
+async function playerUuid(s, name) {
+  try {
+    const cache = JSON.parse(await fsp.readFile(path.join(serverDir(s), 'usercache.json'), 'utf8'));
+    const hit = cache.find(e => e.name && e.name.toLowerCase() === String(name).toLowerCase());
+    if (hit) return hit.uuid;
+  } catch { /* no cache */ }
+  return null;
+}
+route('GET', '/api/servers/:id/players/:name/skin', async (req, res, p) => {
+  const s = getServer(p.id);
+  const uuid = s.edition === 'java' ? await playerUuid(s, decodeURIComponent(p.name)) : null;
+  if (!uuid || !/^[0-9a-f-]{32,36}$/i.test(uuid)) throw httpErr(404, 'No skin');
+  const file = path.join(SKINS_DIR, `${uuid}.png`), meta = path.join(SKINS_DIR, `${uuid}.json`);
+  let info = null;
+  try {
+    const st = await fsp.stat(file);
+    if (Date.now() - st.mtimeMs < 86400e3) info = JSON.parse(await fsp.readFile(meta, 'utf8'));
+  } catch { /* not cached */ }
+  if (!info) {
+    let url = null, slim = false;
+    const hex = uuid.replace(/-/g, '');
+    if (/^0{16}/.test(hex)) { // Floodgate: a Bedrock player; the rest of the id is their Xbox user id
+      const xuid = BigInt('0x' + hex.slice(16)).toString();
+      const g = await fetchJson(`https://api.geysermc.org/v2/skin/${xuid}`).catch(() => null);
+      if (g && g.texture_id) url = `https://textures.minecraft.net/texture/${g.texture_id}`; // GeyserMC doesn't say if the arms are slim
+    } else {
+      const prof = await fetchJson(`https://sessionserver.mojang.com/session/minecraft/profile/${hex}`).catch(() => null);
+      const prop = prof && (prof.properties || []).find(x => x.name === 'textures');
+      if (prop) {
+        const t = JSON.parse(Buffer.from(prop.value, 'base64').toString('utf8')).textures || {};
+        if (t.SKIN) { url = t.SKIN.url; slim = !!(t.SKIN.metadata && t.SKIN.metadata.model === 'slim'); }
+      }
+    }
+    if (!url || !/^https?:\/\/textures\.minecraft\.net\//.test(url)) throw httpErr(404, 'No skin');
+    await fsp.mkdir(SKINS_DIR, { recursive: true });
+    await fetchFile(url.replace(/^http:/, 'https:'), file);
+    info = { slim };
+    await fsp.writeFile(meta, JSON.stringify(info));
+  }
+  const data = await fsp.readFile(file);
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': data.length, 'Cache-Control': 'private, max-age=3600', 'X-Skin-Model': info.slim ? 'slim' : 'wide' });
+  res.end(data);
+});
+
 route('GET', '/api/icon', async (req, res, p, url) => {
   const file = iconFile(url.searchParams.get('id') || '');
   if (!file) throw httpErr(404, 'No icon');
@@ -2040,6 +2083,7 @@ async function main() {
   http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
     try {
+      if (url.pathname.startsWith('/api/mc/asset/') && req.method === 'GET') return await serveAsset(decodeURIComponent(url.pathname.slice('/api/mc/asset/'.length)), res);
       const lm = /^\/api\/servers\/([^/]+)\/livemap(\/.*)?$/.exec(url.pathname);
       if (lm && req.method === 'GET') {
         const s = getServer(decodeURIComponent(lm[1]));

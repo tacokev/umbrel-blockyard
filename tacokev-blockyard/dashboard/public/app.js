@@ -551,132 +551,164 @@ async function loadLists() {
 
 // ---------------------------------------------------------------- inventory viewer
 const prettyId = id => String(id || '').replace(/^minecraft:/, '').replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
-const MATERIAL_COLORS = [
-  [/netherite/, '#4a3f45'], [/diamond/, '#2fb5c4'], [/emerald/, '#2fa85a'], [/gold|golden/, '#d9a520'],
-  [/iron|chain/, '#9aa3ad'], [/copper/, '#c56a3e'], [/redstone|red_|tnt|apple/, '#c43b3b'], [/lapis|blue_/, '#3b5fc4'],
-  [/amethyst|purple|ender|chorus|shulker/, '#8a5cc4'], [/oak|spruce|birch|jungle|acacia|mangrove|cherry|wood|log|plank|stick|bow|crafting|chest|barrel/, '#8a6239'],
-  [/stone|cobble|deepslate|andesite|diorite|granite|furnace/, '#7b8088'], [/dirt|mud|clay|brick|terracotta/, '#8b5a3c'],
-  [/sand|bread|wheat|hay|bone|string|paper|book/, '#cdbb83'], [/coal|obsidian|black_|ink/, '#2e2f35'],
-  [/leather|beef|pork|mutton|chicken|rabbit|cod|salmon/, '#a5643f'], [/glass|ice|snow|quartz|white_|feather/, '#c9dbe3'],
-  [/grass|leaves|sapling|vine|kelp|moss|cactus|green_|lime_|slime|melon/, '#4f9a3a'], [/torch|lava|blaze|fire|magma|orange_/, '#e07a26'],
-];
-const itemColor = id => { const k = String(id).replace(/^minecraft:/, ''); const hit = MATERIAL_COLORS.find(([re]) => re.test(k)); return hit ? hit[1] : '#56607a'; };
-const initials = id => prettyId(id).split(' ').filter(Boolean).slice(0, 2).map(w => w[0]).join('');
-
-let iconsReady = false;
-function slotHtml(it, label) {
-  if (!it) return `<div class="mc-slot">${label ? `<span class="mc-ph mc-ph-${label}"></span>` : ''}</div>`;
-  const ench = it.enchantments && it.enchantments.length;
-  const display = it.name || prettyId(it.id);
-  const tip = [
-    `<div class="mc-tip-name${ench ? ' ench' : ''}${it.name ? ' named' : ''}">${esc(display)}</div>`,
-    ...(it.enchantments || []).map(e => `<div class="mc-tip-ench">${esc(prettyId(e.id))} ${ROMAN[e.level] || e.level}</div>`),
-    it.maxDamage ? `<div class="mc-tip-dim">Durability: ${it.maxDamage - (it.damage || 0)} / ${it.maxDamage}</div>` : (it.damage ? `<div class="mc-tip-dim">Damage taken: ${it.damage}</div>` : ''),
-    `<div class="mc-tip-id">${esc(it.id)}</div>`,
-  ].join('');
-  const dur = it.maxDamage && it.damage ? Math.max(0, 1 - it.damage / it.maxDamage) : null;
-  const tile = `<span class="inv-tile" style="--c:${itemColor(it.id)}">${esc(initials(it.id))}</span>`;
-  const icon = iconsReady
-    ? `<img class="mc-icon" src="api/icon?id=${encodeURIComponent(it.id)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'inv-tile',style:'--c:${itemColor(it.id)}',textContent:'${esc(initials(it.id))}'}))">`
-    : tile;
-  return `<div class="mc-slot filled${ench ? ' ench' : ''}" tabindex="0" data-tip="${esc(tip)}">
-    ${icon}${ench ? '<span class="mc-glint"></span>' : ''}
-    ${it.count > 1 ? `<span class="mc-count">${it.count}</span>` : ''}
-    ${dur != null ? `<span class="mc-dur"><i style="width:${(dur * 100).toFixed(0)}%;background:hsl(${(dur * 120).toFixed(0)},100%,45%)"></i></span>` : ''}
-  </div>`;
-}
-function gridHtml(items, from, to) {
-  const bySlot = {};
-  for (const it of items || []) bySlot[it.slot] = it;
-  let html = '';
-  for (let i = from; i < to; i++) html += slotHtml(bySlot[i]);
-  return html;
-}
-const HEART = (fill) => `<svg viewBox="0 0 9 9" class="mc-heart"><path d="M1 1h3v1h1V1h3v1h1v3H8v1H7v1H6v1H5v1H4V8H3V7H2V6H1V5H0V2h1z" fill="#1a0000"/><path d="M1 2h2v1h1v1h1V3h1V2h2v3H7v1H6v1H5v1H4V7H3V6H2V5H1z" fill="${fill === 0 ? '#3a0a0a' : '#e01b24'}"/>${fill === 0.5 ? '<path d="M5 3h1V2h2v3H7v1H6v1H5z" fill="#3a0a0a"/>' : ''}${fill ? '<path d="M2 2h1v1H2z" fill="#ff8b8b"/>' : ''}</svg>`;
-const FOOD = (fill) => `<svg viewBox="0 0 9 9" class="mc-heart"><path d="M5 0h3v1h1v3H8v1H7v1H5v1H4v1H3v1H1V8H0V6h1V5h1V4h1V3h1V1h1z" fill="#1a0e00"/><path d="M5 1h3v3H7v1H5v1H4V5H3V4h1V2h1z" fill="${fill === 0 ? '#3a2a14' : '#c8792e'}"/><path d="M1 6h2v1h1v1H1z" fill="${fill === 0 ? '#3a3a3a' : '#e8e0d0'}"/>${fill === 0.5 ? '<path d="M5 1h3v3H7V3H6V2H5z" fill="#3a2a14"/>' : ''}</svg>`;
-function meterRow(value, max, icon) {
-  if (value == null) return '';
-  let html = '';
-  for (let i = 0; i < Math.ceil(max / 2); i++) {
-    const v = value - i * 2;
-    html += icon(v >= 2 ? 1 : v >= 1 ? 0.5 : 0);
-  }
-  return `<div class="mc-meter">${html}</div>`;
-}
+// Drawn like the game's own inventory screen by mcrender.js, using the game's
+// textures, models and font, which the panel downloads from Mojang once.
 async function openInventory(name) {
   const s = server(S.route.id);
   const m = modal(`<div class="modal-head"><h2>${esc(name)}</h2><button class="icon-btn" data-close>${ICON.x}</button></div>
     <div class="modal-body" id="invBody"><div class="muted" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span> Reading inventory…</div></div>`, { wide: true });
   const body = $('#invBody', m.el);
-  let iconStatus = { status: 'missing' };
+  let assets = { status: 'missing' };
   try {
-    iconStatus = await api('GET', 'icons');
-    if (iconStatus.status === 'missing' || iconStatus.status === 'error') { await api('POST', 'icons'); iconStatus = await api('GET', 'icons'); }
-  } catch { /* icons are optional */ }
-  iconsReady = iconStatus.status === 'ready';
+    assets = await api('GET', 'icons');
+    if (assets.status === 'missing' || assets.status === 'error') { await api('POST', 'icons'); assets = await api('GET', 'icons'); }
+  } catch { /* shown below */ }
   let inv;
   try { inv = await api('GET', `servers/${s.id}/players/${encodeURIComponent(name)}/inventory`); } catch (e) {
     body.innerHTML = `<div class="notice ${/Restart/.test(e.message) ? 'warn' : 'err'}" style="margin:0"><span class="grow">${esc(e.message)}</span></div>`;
     return;
   }
-  const st = inv.stats || {};
-  const a = inv.armor || {};
   $('.modal-head h2', m.el).innerHTML = `${esc(inv.name || name)} <span class="badge ${inv.live ? 'badge-x' : 'badge-soft'}" style="margin-left:8px;vertical-align:3px">${inv.live ? (inv.edition === 'bedrock' ? `Live · ${new Date(inv.savedAt).toLocaleTimeString()}` : 'Live') : `Saved ${fmtDate(inv.savedAt)}`}</span>`;
-  const draw = () => {
-    body.innerHTML = `
-      ${iconStatus.status === 'downloading' ? `<div class="notice info" style="margin-bottom:16px"><span class="spinner" style="width:13px;height:13px"></span><span class="grow">Downloading item icons from Mojang (one time only)… <b id="icoPct">${Math.round((iconStatus.progress || 0) * 100)}%</b></span></div>` : ''}
-      ${iconStatus.status === 'error' ? `<div class="notice warn" style="margin-bottom:16px"><span class="grow">Couldn't download item icons: ${esc(iconStatus.error || 'unknown error')}. Showing simple tiles instead.</span></div>` : ''}
-      <div class="mc-panel">
-        <div class="mc-top">
-          <div class="mc-col">${slotHtml(a.head, 'head')}${slotHtml(a.chest, 'chest')}${slotHtml(a.legs, 'legs')}${slotHtml(a.feet, 'feet')}</div>
-          <div class="mc-player">
-            <div class="mc-player-name">${esc(inv.name || name)}</div>
-            ${meterRow(st.health != null ? Math.round(st.health) : null, st.maxHealth || 20, HEART)}
-            ${meterRow(st.food, 20, FOOD)}
-            ${st.xpLevel != null ? `<div class="mc-xp"><span>${st.xpLevel}</span><i></i></div>` : ''}
-            <div class="mc-player-meta">${[st.gamemode ? prettyId(st.gamemode) : '', st.dimension ? prettyId(st.dimension) : '', st.pos ? st.pos.join(', ') : ''].filter(Boolean).map(esc).join(' · ')}</div>
-          </div>
-          <div class="mc-col mc-col-end">${slotHtml(a.offhand, 'offhand')}</div>
-        </div>
-        <div class="mc-title">Inventory</div>
-        <div class="mc-grid">${gridHtml(inv.inventory, 9, 36)}</div>
-        <div class="mc-grid mc-hotbar">${gridHtml(inv.inventory, 0, 9)}</div>
-      </div>
-      ${inv.ender ? `<div class="mc-panel" style="margin-top:16px"><div class="mc-title" style="margin-top:0">Ender Chest</div><div class="mc-grid">${gridHtml(inv.ender, 0, 27)}</div></div>` : ''}
-      <div class="mc-tip" id="invTip"></div>
-      <div class="modal-foot" style="margin:20px -24px -24px">
-        <span class="faint" style="font-size:12px">${inv.edition === 'bedrock' ? 'Bedrock doesn\'t let servers read ender chests.' : inv.live ? 'Saved just now from the running server.' : 'From the last time this player\'s data was saved.'}</span>
-        <button class="btn" id="invRefresh">${ICON.restart} Refresh</button>
-      </div>`;
-    const tip = $('#invTip', body);
-    const modalEl = m.el.querySelector('.modal');
-    const show = el => {
-      tip.innerHTML = el.dataset.tip;
-      tip.style.display = 'block';
-      const r = el.getBoundingClientRect(), mr = modalEl.getBoundingClientRect();
-      tip.style.left = `${Math.max(8, Math.min(r.right - mr.left + 6, mr.width - tip.offsetWidth - 8))}px`;
-      tip.style.top = `${r.top - mr.top + modalEl.scrollTop - 4}px`;
-    };
-    $$('.mc-slot[data-tip]', body).forEach(el => {
-      el.addEventListener('mouseenter', () => show(el));
-      el.addEventListener('focus', () => show(el));
-      el.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
-      el.addEventListener('blur', () => { tip.style.display = 'none'; });
-    });
-    $('#invRefresh', body).addEventListener('click', () => { m.close(); openInventory(name); });
-  };
-  draw();
-  // While icons download, show progress and redraw with icons when done.
-  if (iconStatus.status === 'downloading') {
-    const t = setInterval(async () => {
-      if (!m.el.isConnected) return clearInterval(t);
-      try { iconStatus = await api('GET', 'icons'); } catch { return; }
-      const pct = $('#icoPct', body);
-      if (pct) pct.textContent = `${Math.round((iconStatus.progress || 0) * 100)}%`;
-      if (iconStatus.status !== 'downloading') { clearInterval(t); iconsReady = iconStatus.status === 'ready'; draw(); }
-    }, 1500);
+  const foot = `<div class="modal-foot" style="margin:20px -24px -24px">
+      <span class="faint" style="font-size:12px">${inv.edition === 'bedrock' ? 'Bedrock doesn\'t let servers read ender chests.' : inv.live ? 'Saved just now from the running server.' : 'From the last time this player\'s data was saved.'}</span>
+      <button class="btn" id="invRefresh">${ICON.restart} Refresh</button></div>`;
+  const bindRefresh = () => $('#invRefresh', body).addEventListener('click', () => { m.close(); openInventory(name); });
+
+  // The game's assets download once (about 40 MB); wait for them.
+  while (assets.status === 'downloading') {
+    body.innerHTML = `<div class="notice info" style="margin:0"><span class="spinner" style="width:13px;height:13px"></span><span class="grow">Downloading Minecraft's textures from Mojang (one time only)… <b>${Math.round((assets.progress || 0) * 100)}%</b></span></div>`;
+    await new Promise(r => setTimeout(r, 1500));
+    if (!m.el.isConnected) return;
+    try { assets = await api('GET', 'icons'); } catch { break; }
   }
+  if (assets.status !== 'ready') {
+    body.innerHTML = `<div class="notice warn" style="margin:0"><span class="grow">Couldn't download Minecraft's textures from Mojang${assets.error ? `: ${esc(assets.error)}` : ''}. Check the Umbrel's internet connection and try again.</span></div>${foot}`;
+    bindRefresh();
+    return;
+  }
+
+  // Render at a whole number of device pixels per GUI pixel so it stays crisp.
+  const dpr = window.devicePixelRatio || 1;
+  const k = Math.max(2, Math.min(8, Math.round(3 * dpr)));
+  const armorItems = Object.values(inv.armor || {});
+  const all = [...(inv.inventory || []), ...armorItems, ...(inv.ender || [])];
+  body.innerHTML = '<div class="muted" style="display:flex;gap:10px;align-items:center"><span class="spinner"></span> Drawing…</div>';
+  const icons = await MC.prepare(all, k);
+  let skinUrl = null, slim = false;
+  try {
+    const r = await fetch(`api/servers/${s.id}/players/${encodeURIComponent(inv.name || name)}/skin`);
+    if (r.ok) { slim = r.headers.get('X-Skin-Model') === 'slim'; skinUrl = URL.createObjectURL(await r.blob()); }
+  } catch { /* default skin */ }
+  const player = await MC.renderPlayer(skinUrl, slim, 49, 70, k);
+  const hud = await drawHud(inv.stats || {}, k);
+  if (!m.el.isConnected) return;
+
+  const st = inv.stats || {};
+  const meta = [st.gamemode ? prettyId(st.gamemode) : '', st.dimension ? prettyId(st.dimension) : '', st.pos ? `X ${st.pos[0]}  Y ${st.pos[1]}  Z ${st.pos[2]}` : ''].filter(Boolean);
+  body.innerHTML = `
+    <div class="mc-screen-wrap">
+      ${hud ? '<canvas class="mc-screen mc-hud" id="invHud"></canvas>' : ''}
+      <canvas class="mc-screen" id="invMain"></canvas>
+      ${inv.ender ? '<canvas class="mc-screen" id="invEnder" style="margin-top:10px"></canvas>' : ''}
+      ${meta.length ? `<div class="faint" style="font-size:12px;text-align:center;margin-top:10px">${meta.map(esc).join(' · ')}</div>` : ''}
+    </div>
+    <div class="mc-floattip" id="invTip"></div>
+    ${foot}`;
+  bindRefresh();
+  if (hud) { const h = $('#invHud', body); h.width = hud.width; h.height = hud.height; h.getContext('2d').drawImage(hud, 0, 0); }
+  const screens = [];
+  const setup = (id, w, h, draw, slots) => {
+    const c = $(id, body);
+    if (!c) return;
+    c.width = w * k; c.height = h * k;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    screens.push({ c, ctx, w, draw, slots, hover: null });
+  };
+  const L = MC.inventoryLayout(), E = MC.enderLayout();
+  const bySlot = {};
+  for (const it of inv.inventory || []) bySlot[it.slot] = it;
+  const enderBy = {};
+  for (const it of inv.ender || []) enderBy[it.slot] = it;
+  setup('#invMain', L.w, L.h, (sc, t) => MC.drawInventory(sc.ctx, inv, icons, player, k, sc.hover, t),
+    L.slots.map(sl => ({ ...sl, item: typeof sl.key === 'number' ? bySlot[sl.key] : (inv.armor || {})[sl.key] })));
+  setup('#invEnder', E.w, E.h, (sc, t) => MC.drawEnder(sc.ctx, inv.ender, icons, k, sc.hover, t),
+    E.slots.map(sl => ({ ...sl, item: enderBy[sl.key] })));
+  const enchanted = all.some(it => it && it.enchantments && it.enchantments.length);
+  const redraw = t => screens.forEach(sc => { sc.ctx.clearRect(0, 0, sc.c.width, sc.c.height); sc.draw(sc, t); });
+  redraw(0);
+  if (enchanted) { // keep the shimmer moving while the window is open
+    const tick = t => { if (!m.el.isConnected) return; redraw(t); requestAnimationFrame(tick); };
+    requestAnimationFrame(tick);
+  }
+  // Hover (or tap) a slot for the game's tooltip.
+  const tip = $('#invTip', body);
+  const hide = () => { tip.style.display = 'none'; screens.forEach(sc => { sc.hover = null; }); if (!enchanted) redraw(0); };
+  for (const sc of screens) {
+    const at = e => {
+      const r = sc.c.getBoundingClientRect(), g = r.width / sc.w;
+      const gx = (e.clientX - r.left) / g, gy = (e.clientY - r.top) / g;
+      return sc.slots.find(sl => gx >= sl.x - 1 && gx < sl.x + 17 && gy >= sl.y - 1 && gy < sl.y + 17) || null;
+    };
+    const show = e => {
+      const sl = at(e);
+      screens.forEach(o => { o.hover = o === sc && sl ? sl.key : null; });
+      if (sl && sl.item) {
+        const g = sc.c.getBoundingClientRect().width / sc.w;
+        const tk = Math.max(1, Math.round(g * dpr));
+        const t = MC.renderTooltip(MC.tooltipLines(sl.item), tk);
+        tip.innerHTML = '';
+        t.style.width = `${t.width / dpr}px`;
+        tip.appendChild(t);
+        tip.style.display = 'block';
+        const w = t.width / dpr, h = t.height / dpr;
+        let x = e.clientX + 12, y = e.clientY - 12 - h / 2;
+        if (x + w > innerWidth - 4) x = Math.max(4, e.clientX - 12 - w);
+        y = Math.max(4, Math.min(innerHeight - h - 4, y));
+        tip.style.left = `${x}px`; tip.style.top = `${y}px`;
+      } else tip.style.display = 'none';
+      if (!enchanted) redraw(0);
+    };
+    sc.c.addEventListener('mousemove', show);
+    sc.c.addEventListener('mouseleave', hide);
+    sc.c.addEventListener('click', show);
+  }
+  m.el.addEventListener('click', e => { if (!e.target.closest('canvas.mc-screen')) hide(); });
+}
+// Hearts, hunger and XP level, drawn with the game's HUD sprites (182 GUI px
+// wide, like the hotbar).
+async function drawHud(st, k) {
+  if (st.health == null && st.food == null && st.xpLevel == null) return null;
+  const sp = n => MC.image(`textures/gui/sprites/hud/${n}.png`);
+  const [hc, hf, hh, fe, ff, fh] = await Promise.all(['heart/container', 'heart/full', 'heart/half', 'food_empty', 'food_full', 'food_half'].map(sp));
+  await MC.loadFont();
+  const c = document.createElement('canvas');
+  c.width = 182 * k; c.height = 21 * k;
+  const x = c.getContext('2d');
+  x.imageSmoothingEnabled = false;
+  const icon = (img, gx, gy) => { if (img) x.drawImage(img, gx * k, gy * k, 9 * k, 9 * k); };
+  if (st.health != null) {
+    const hp = Math.round(st.health), max = Math.min(20, st.maxHealth || 20);
+    for (let i = 0; i < Math.ceil(max / 2); i++) {
+      icon(hc, i * 8, 12);
+      if (hp >= i * 2 + 2) icon(hf, i * 8, 12); else if (hp === i * 2 + 1) icon(hh, i * 8, 12);
+    }
+  }
+  if (st.food != null) {
+    for (let i = 0; i < 10; i++) {
+      const gx = 182 - 9 - i * 8;
+      icon(fe, gx, 12);
+      if (st.food >= i * 2 + 2) icon(ff, gx, 12); else if (st.food === i * 2 + 1) icon(fh, gx, 12);
+    }
+  }
+  if (st.xpLevel) {
+    const t = String(st.xpLevel), w = MC.textWidth(t);
+    const gx = Math.round((182 - w) / 2);
+    // The game outlines the level in black, then draws it in green.
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) MC.drawText(x, t, gx + dx, 1 + dy, '#000000', k, { shadow: false });
+    MC.drawText(x, t, gx, 1, '#80FF20', k, { shadow: false });
+  }
+  return c;
 }
 
 // ---------------------------------------------------------------- live map tab

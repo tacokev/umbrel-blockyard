@@ -17,8 +17,28 @@ const TYPES = {
   FABRIC: { name: 'Fabric', desc: 'Lightweight mod loader for modern mods.' },
   PURPUR: { name: 'Purpur', desc: 'Paper with extra gameplay options.' },
   FORGE: { name: 'Forge', desc: 'Classic mod loader for big modpacks.' },
+  NEOFORGE: { name: 'NeoForge', desc: 'Modern successor to Forge for newer modpacks.' },
 };
 const CROSSPLAY = ['PAPER', 'PURPUR', 'FABRIC'];
+const LIVEMAP = ['PAPER', 'PURPUR', 'FABRIC', 'FORGE', 'NEOFORGE'];
+const PLUGIN_TYPES = ['PAPER', 'PURPUR'];
+// Same rules as the server: compare versions like 1.8.9 and 26.3.
+const verParts = v => String(v).split(/[.\-]/).map(x => parseInt(x, 10)).filter(n => !isNaN(n));
+function versionAtLeast(v, min) {
+  if (!v || /^(LATEST|SNAPSHOT)$/i.test(v)) return true;
+  const a = verParts(v), b = verParts(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return true;
+}
+function crossplayAllowed(type, version) {
+  if (!CROSSPLAY.includes(type)) return false;
+  return versionAtLeast(version, type === 'FABRIC' ? '26.1' : '1.17');
+}
+function crossplayNote(type, version) {
+  if (!CROSSPLAY.includes(type)) return 'Available with Paper, Purpur or Fabric.';
+  if (!crossplayAllowed(type, version)) return type === 'FABRIC' ? 'Crossplay on Fabric needs the latest Minecraft version.' : 'Crossplay needs Minecraft 1.17 or newer.';
+  return null;
+}
 
 const ICON = {
   plus: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"/></svg>',
@@ -39,6 +59,8 @@ const ICON = {
   map: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
   gear: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
   box: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M3 7l9-4 9 4v10l-9 4-9-4z M3 7l9 4 9-4M12 11v10" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  puzzle: '<svg viewBox="0 0 24 24" width="16" height="16"><path d="M10 3a2 2 0 0 1 4 0v2h4a1 1 0 0 1 1 1v4h-2a2 2 0 0 0 0 4h2v4a1 1 0 0 1-1 1h-4v-2a2 2 0 0 0-4 0v2H6a1 1 0 0 1-1-1v-4h2a2 2 0 0 0 0-4H5V6a1 1 0 0 1 1-1h4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+  download: '<svg viewBox="0 0 24 24" width="14" height="14"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
   follow: '<svg viewBox="0 0 24 24" width="16" height="16"><circle cx="12" cy="12" r="3" fill="currentColor"/><circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4" stroke="currentColor" stroke-width="2"/></svg>',
   x: '<svg viewBox="0 0 24 24" width="20" height="20"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
   globe: '<svg viewBox="0 0 24 24" width="18" height="18"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
@@ -322,7 +344,9 @@ function renderServerHeader() {
     </div>`;
   $$('[data-p]', el).forEach(b => b.addEventListener('click', () => power(s.id, b.dataset.p)));
   $$('[data-copy]', el).forEach(b => b.addEventListener('click', () => copy(b.dataset.copy)));
-  const tabs = [['console', 'Console', ICON.terminal], ['players', 'Players', ICON.users], ['map', 'Live map', ICON.map], ['settings', 'Settings', ICON.gear], ['files', 'Files', ICON.folder.replace(/#e8b04a/, 'currentColor').replace(/18/g, '16')], ['backups', 'Backups', ICON.box]];
+  const tabs = [['console', 'Console', ICON.terminal], ['players', 'Players', ICON.users], ['map', 'Live map', ICON.map]]
+    .concat(s.edition === 'java' ? [['mods', PLUGIN_TYPES.includes(s.type) ? 'Plugins' : s.type === 'VANILLA' ? 'Datapacks' : 'Mods', ICON.puzzle]] : [])
+    .concat([['settings', 'Settings', ICON.gear], ['files', 'Files', ICON.folder.replace(/#e8b04a/, 'currentColor').replace(/18/g, '16')], ['backups', 'Backups', ICON.box]]);
   $('#tabs').innerHTML = tabs.map(([k, n, ic]) => `<a class="tab ${S.route.tab === k ? 'active' : ''}" href="#/s/${s.id}/${k}">${ic}<span>${n}</span></a>`).join('');
   if (S.route.tab === 'players') renderOnlinePlayers();
 }
@@ -332,7 +356,7 @@ function renderTab() {
   const tab = S.route.tab;
   if (tab !== 'console') closeConsole();
   stopMap();
-  ({ console: tabConsole, players: tabPlayers, map: tabMap, settings: tabSettings, files: tabFiles, backups: tabBackups }[tab] || tabConsole)();
+  ({ console: tabConsole, players: tabPlayers, map: tabMap, mods: tabMods, settings: tabSettings, files: tabFiles, backups: tabBackups }[tab] || tabConsole)();
 }
 
 // ---------------------------------------------------------------- console tab
@@ -661,13 +685,13 @@ function stopMap() {
 function tabMap() {
   const s = server(S.route.id);
   const java = s.edition === 'java';
-  const supported = ['PAPER', 'PURPUR'].includes(s.type);
+  const supported = LIVEMAP.includes(s.type);
   if (java && !supported) {
-    $('#tabBody').innerHTML = `<div class="card empty"><h2>Live map needs Paper or Purpur</h2><p>The live map uses squaremap, a plugin for Paper and Purpur servers. You can switch this server's software in Settings. Make a backup first.</p></div>`;
+    $('#tabBody').innerHTML = `<div class="card empty"><h2>Live map needs a modded server</h2><p>The live map uses BlueMap, which runs on Paper, Purpur, Fabric, Forge and NeoForge, but not on Vanilla. You can switch this server's software in Settings. Make a backup first.</p></div>`;
     return;
   }
   if (java && s.livemap === false) {
-    $('#tabBody').innerHTML = `<div class="card empty"><h2>Live map is off</h2><p>Turn it on to install squaremap, which draws a live top-down map of your world.</p><button class="btn btn-primary" id="lmOn">Turn on live map</button></div>`;
+    $('#tabBody').innerHTML = `<div class="card empty"><h2>Live map is off</h2><p>Turn it on to install BlueMap, which draws a 3D map of your world that you can explore in the browser.</p><button class="btn btn-primary" id="lmOn">Turn on live map</button></div>`;
     $('#lmOn').addEventListener('click', async () => {
       try { await api('PATCH', `servers/${s.id}`, { livemap: true }); await refresh(); toast(server(s.id).running ? 'Live map turned on. Restart the server to install it.' : 'Live map turned on'); tabMap(); } catch (e) { toast(e.message, 'err'); }
     });
@@ -677,19 +701,14 @@ function tabMap() {
     $('#tabBody').innerHTML = `
       <div class="card map-card">
         <div class="map-toolbar">
-          <span class="muted" style="font-size:13px">Live map by squaremap. The world is drawn as players explore it.</span>
+          <span class="muted" style="font-size:13px">3D live map by BlueMap. It draws the whole world in the background, starting near spawn, so new areas appear over time.</span>
           <span class="grow"></span>
-          <button class="btn btn-sm" id="smRender" ${s.running ? '' : 'disabled'} title="Draw every area that has been generated so far. This can take a while and uses a lot of CPU on a Raspberry Pi.">Draw full map</button>
-          <a class="btn btn-sm" href="api/servers/${s.id}/livemap/" target="_blank" rel="noopener">Open in new tab</a>
+          <a class="btn btn-sm" href="api/servers/${s.id}/livemap/" target="_blank" rel="noopener">Open full screen</a>
         </div>
-        <div class="map-wrap">${s.running ? `<iframe src="api/servers/${s.id}/livemap/" title="Live map"></iframe>` : '<div class="map-empty">Start the server to see the live map.</div>'}</div>
+        <div class="map-wrap">${s.running ? `<iframe src="api/servers/${s.id}/livemap/" title="Live map" allow="fullscreen"></iframe>` : '<div class="map-empty">Start the server to see the live map.</div>'}</div>
       </div>
-      ${s.needsRestart ? '<div class="notice warn" style="margin-top:16px"><span class="grow">Restart the server to finish installing the live map.</span></div>' : ''}`;
-    const r = $('#smRender');
-    if (r) r.addEventListener('click', async () => {
-      if (!await confirmDialog('Draw the full map?', 'squaremap will draw every area of the world that has been generated. On a Raspberry Pi this can take a while and slow the server down until it finishes.', { ok: 'Draw full map' })) return;
-      runCmd('squaremap fullrender minecraft:overworld');
-    });
+      ${s.needsRestart ? '<div class="notice warn" style="margin-top:16px"><span class="grow">Restart the server to finish installing the live map.</span></div>' : ''}
+      <p class="faint" style="font-size:12px;margin:10px 2px 0">Drag to look around, scroll to zoom. Use the menu in the map to switch between the Overworld, Nether and End, or to a flat top-down view. BlueMap only maps versions it supports; if the map doesn't appear, the Console says why.</p>`;
     return;
   }
   // Bedrock: drawn here from what the Blockyard add-on reports.
@@ -828,6 +847,95 @@ function tabMap() {
   MAP.timer = setInterval(poll, 1500);
 }
 
+// ---------------------------------------------------------------- mod store tab
+const fmtCount = n => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+function tabMods() {
+  const s = server(S.route.id);
+  const plugins = PLUGIN_TYPES.includes(s.type);
+  const vanilla = s.type === 'VANILLA';
+  const st = { kind: vanilla ? 'datapack' : plugins ? 'plugin' : 'mod', q: '', offset: 0, hits: [], total: 0, loading: false, seq: 0 };
+  const label = k => ({ plugin: 'Plugins', mod: 'Mods', datapack: 'Datapacks' }[k]);
+  $('#tabBody').innerHTML = `
+    ${vanilla ? '<div class="notice info" style="margin-bottom:16px"><span class="grow">Vanilla servers can only use datapacks. For plugins or mods, switch to Paper, Fabric or another software in Settings (make a backup first).</span></div>' : ''}
+    <div class="card store-installed" id="installed"></div>
+    <div class="card" style="margin-top:16px">
+      <div class="store-bar">
+        ${vanilla ? '' : `<div class="seg" id="kindSeg">${[plugins ? 'plugin' : 'mod', 'datapack'].map(k => `<button type="button" data-k="${k}" class="${st.kind === k ? 'on' : ''}">${label(k)}</button>`).join('')}</div>`}
+        <input class="input store-search" id="storeQ" type="search" placeholder="Search Modrinth…" autocomplete="off">
+      </div>
+      <div class="store-meta faint" id="storeMeta"></div>
+      <div class="store-grid" id="storeGrid"></div>
+      <div style="text-align:center;padding:0 16px 16px"><button class="btn btn-sm" id="storeMore" hidden>Show more</button></div>
+    </div>
+    <p class="faint" style="font-size:12px;margin:10px 2px 0">From <a href="https://modrinth.com" target="_blank" rel="noopener" style="text-decoration:underline">Modrinth</a>. Results only show projects that support this server's Minecraft version. Installs happen when the server restarts, along with anything they need, and updates are picked up on each restart.</p>`;
+  function drawInstalled() {
+    const cur = server(s.id);
+    const mods = cur.mods || [];
+    $('#installed').innerHTML = `<div class="card-head"><h3>Installed from the store</h3>${cur.needsRestart && cur.running ? `<button class="btn btn-sm btn-restart" id="modRestart">Restart to apply</button>` : ''}</div>
+      ${mods.length ? `<div class="store-list">${mods.map(m => `<div class="store-row">
+        ${m.icon ? `<img src="${esc(m.icon)}" alt="" loading="lazy">` : `<span class="store-ph">${ICON.puzzle}</span>`}
+        <div class="grow"><b>${esc(m.title)}</b><span class="faint">${esc(label(m.kind === 'datapack' ? 'datapack' : plugins ? 'plugin' : 'mod').replace(/s$/, ''))}</span></div>
+        <a class="btn btn-sm btn-ghost" href="https://modrinth.com/project/${esc(m.slug || m.id)}" target="_blank" rel="noopener">Page</a>
+        <button class="btn btn-sm btn-ghost" data-rm="${esc(m.id)}">Remove</button></div>`).join('')}</div>`
+      : '<div class="card-pad faint" style="font-size:13.5px">Nothing yet. Pick something below and click Install.</div>'}`;
+    $$('[data-rm]', $('#installed')).forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try { await api('DELETE', `servers/${s.id}/mods/${b.dataset.rm}`); await refresh(); toast(server(s.id).running ? 'Removed. It goes away when the server restarts.' : 'Removed'); drawInstalled(); drawGrid(); } catch (e) { toast(e.message, 'err'); b.disabled = false; }
+    }));
+    const r = $('#modRestart');
+    if (r) r.addEventListener('click', () => power(s.id, 'restart'));
+  }
+  function drawGrid() {
+    const ids = new Set((server(s.id).mods || []).map(m => m.id));
+    $('#storeGrid').innerHTML = st.hits.map(h => `<div class="store-card">
+      <div class="store-card-top">${h.icon ? `<img src="${esc(h.icon)}" alt="" loading="lazy">` : `<span class="store-ph">${ICON.puzzle}</span>`}
+        <div class="grow" style="min-width:0"><a href="${esc(h.url)}" target="_blank" rel="noopener"><b>${esc(h.title)}</b></a><span class="faint">by ${esc(h.author)} · ${ICON.download} ${fmtCount(h.downloads)}</span></div></div>
+      <p>${esc(h.description)}</p>
+      ${ids.has(h.id) ? `<button class="btn btn-sm btn-ghost" data-rmh="${esc(h.id)}">Installed ✓ · Remove</button>` : `<button class="btn btn-sm btn-primary" data-add="${esc(h.id)}">Install</button>`}
+    </div>`).join('') || (st.loading ? '' : '<div class="faint" style="padding:24px;grid-column:1/-1;text-align:center">Nothing found for this version.</div>');
+    $$('[data-add]', $('#storeGrid')).forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true; b.innerHTML = '<span class="spinner"></span>';
+      try {
+        await api('POST', `servers/${s.id}/mods`, { id: b.dataset.add, kind: st.kind });
+        await refresh();
+        const t = st.hits.find(h => h.id === b.dataset.add);
+        toast(server(s.id).running ? `${t ? t.title : 'Added'}: restart the server to install it` : `${t ? t.title : 'Added'}: installs when the server starts`);
+        drawInstalled(); drawGrid();
+      } catch (e) { toast(e.message, 'err'); b.disabled = false; b.textContent = 'Install'; }
+    }));
+    $$('[data-rmh]', $('#storeGrid')).forEach(b => b.addEventListener('click', async () => {
+      b.disabled = true;
+      try { await api('DELETE', `servers/${s.id}/mods/${b.dataset.rmh}`); await refresh(); drawInstalled(); drawGrid(); } catch (e) { toast(e.message, 'err'); b.disabled = false; }
+    }));
+  }
+  async function load(more) {
+    const seq = ++st.seq;
+    st.loading = true;
+    if (!more) { st.offset = 0; st.hits = []; $('#storeMeta').innerHTML = '<span class="spinner"></span> Loading…'; drawGrid(); }
+    try {
+      const r = await api('GET', `servers/${s.id}/store?kind=${st.kind}&q=${encodeURIComponent(st.q)}&offset=${st.offset}`);
+      if (seq !== st.seq || !$('#storeGrid')) return;
+      st.hits = more ? st.hits.concat(r.hits) : r.hits;
+      st.total = r.total;
+      st.offset = st.hits.length;
+      $('#storeMeta').textContent = `${st.total.toLocaleString()} ${label(st.kind).toLowerCase()} for ${r.gameVersion ? `Minecraft ${r.gameVersion}` : 'any version (start the server once so Blockyard knows which version it runs)'}${st.q ? '' : ', most downloaded first'}`;
+      $('#storeMore').hidden = st.hits.length >= st.total;
+    } catch (e) {
+      if (seq === st.seq && $('#storeMeta')) $('#storeMeta').textContent = e.message;
+    } finally { if (seq === st.seq) { st.loading = false; if ($('#storeGrid')) drawGrid(); } }
+  }
+  let t;
+  $('#storeQ').addEventListener('input', e => { clearTimeout(t); t = setTimeout(() => { st.q = e.target.value.trim(); load(false); }, 300); });
+  $('#storeMore').addEventListener('click', () => load(true));
+  $$('#kindSeg button').forEach(b => b.addEventListener('click', () => {
+    st.kind = b.dataset.k;
+    $$('#kindSeg button').forEach(x => x.classList.toggle('on', x === b));
+    load(false);
+  }));
+  drawInstalled();
+  load(false);
+}
+
 // ---------------------------------------------------------------- settings tab
 const sel = (name, val, opts) => `<select class="input" name="${name}">${opts.map(([v, l]) => `<option value="${v}" ${String(v) === String(val) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
 const toggle = (name, val, title, desc) => `<div class="toggle-row"><div><b>${title}</b><span>${desc}</span></div><label class="switch"><input type="checkbox" name="${name}" ${val ? 'checked' : ''}><i></i></label></div>`;
@@ -841,17 +949,17 @@ function tabSettings() {
     <form id="setForm">
       <div class="card settings-section"><div class="card-head"><h3>Server</h3></div><div class="card-pad form-grid">
         <div class="field"><label>Server name</label><input class="input" name="name" value="${esc(s.name)}" maxlength="40"></div>
-        <div class="field"><label>Game version</label><input class="input" name="version" value="${esc(s.version)}" list="verList"><span class="hint">LATEST keeps you on the newest release${java ? ', or enter one like 1.21.4' : ''}.</span>${versionList(s.edition)}</div>
+        <div class="field"><label>Game version</label>${versionSelect('version', java ? s.type : 'BEDROCK', s.version)}<span class="hint">${java ? 'Latest keeps you on the newest release. Moving a world to an older version can damage it, so make a backup first.' : 'Bedrock players can only join a server on the same version as their game, which updates itself, so Bedrock servers stay on the latest release.'}</span></div>
         ${java ? `<div class="field"><label>Server software</label>${sel('type', s.type, Object.entries(TYPES).map(([k, v]) => [k, v.name]))}<span class="hint">Switching software on an existing world may break plugins or mods. Make a backup first.</span></div>
         <div class="field"><label>Memory (RAM)</label><div class="range-wrap"><input type="range" name="memory" min="512" max="${memMaxMb()}" step="256" value="${s.memory}"><output>${fmtMem(s.memory)}</output></div><span class="hint">Your Umbrel has ${S.system ? fmtBytes(S.system.mem.total) : '?'} in total, shared with other apps.</span></div>` : ''}
         <div class="field full">${toggle('autostart', s.autostart !== false, 'Start automatically', 'Start this server when the Umbrel boots, and restart it if it crashes.')}</div>
-        ${java ? `<div class="field full">${toggle('livemap', s.livemap !== false && ['PAPER', 'PURPUR'].includes(s.type), 'Live map', ['PAPER', 'PURPUR'].includes(s.type) ? 'Installs squaremap, a lightweight plugin that draws a live top-down map for the Live map tab.' : 'Available with Paper or Purpur.')}</div>` : ''}
+        ${java ? `<div class="field full">${toggle('livemap', s.livemap !== false && LIVEMAP.includes(s.type), 'Live map', LIVEMAP.includes(s.type) ? 'Installs BlueMap, which draws a 3D map of your world for the Live map tab. Rendering uses some extra CPU in the background.' : 'Not available on Vanilla.')}</div>` : ''}
       </div></div>
 
       <div class="card settings-section"><div class="card-head"><h3>Network</h3></div><div class="card-pad form-grid">
         <div class="field"><label>${java ? 'Java port (TCP)' : 'Bedrock port (TCP)'}</label><input class="input" type="number" name="port" min="1024" max="65535" value="${s.port}"><span class="hint">${java ? 'Java players connect on 25565 unless you change it.' : `Bedrock players connect on 19132 unless you change it. The server also uses UDP ports ${s.udpPorts ? `${s.udpPorts.start}–${s.udpPorts.start + s.udpPorts.count - 1}` : ''} for gameplay.`} If another app on your Umbrel uses these ports, pick a different one.</span></div>
         ${java ? `<div class="field"><label>Crossplay Bedrock port (UDP)</label><input class="input" type="number" name="bedrockPort" min="1024" max="65535" value="${s.bedrockPort || ''}" placeholder="Picked automatically" ${s.crossplay ? '' : 'disabled'}></div>
-        <div class="field full">${toggle('crossplay', s.crossplay, 'Bedrock crossplay (Geyser + Floodgate)', CROSSPLAY.includes(s.type) ? 'Let phone, console and Windows players join this Java server, without a Java account.' : 'Available with Paper, Purpur or Fabric.')}</div>` : ''}
+        <div class="field full" id="cpField">${toggle('crossplay', s.crossplay, 'Bedrock crossplay (Geyser + Floodgate)', crossplayNote(s.type, s.version) || 'Let phone, console and Windows players join this Java server, without a Java account.')}</div>` : ''}
       </div></div>
 
       <div class="card settings-section"><div class="card-head"><h3>Gameplay</h3></div><div class="card-pad form-grid">
@@ -897,6 +1005,21 @@ function tabSettings() {
   if (range) range.addEventListener('input', () => { range.nextElementSibling.textContent = fmtMem(+range.value); });
   const cp = $('input[name=crossplay]', form);
   if (cp) cp.addEventListener('change', () => { $('input[name=bedrockPort]', form).disabled = !cp.checked; });
+  fillVersions(form.elements.version);
+  // Crossplay depends on the software and version picked.
+  const syncCross = () => {
+    if (!cp) return;
+    const note = crossplayNote(form.elements.type.value, form.elements.version.value);
+    cp.disabled = !!note;
+    if (note) cp.checked = false;
+    $('#cpField .toggle-row span').textContent = note || 'Let phone, console and Windows players join this Java server, without a Java account.';
+    $('input[name=bedrockPort]', form).disabled = !cp.checked;
+  };
+  if (java) {
+    form.elements.version.addEventListener('change', syncCross);
+    form.elements.type.addEventListener('change', () => { form.elements.version.dataset.vtype = form.elements.type.value; fillVersions(form.elements.version); syncCross(); });
+    syncCross();
+  }
   $('#resetBtn').addEventListener('click', tabSettings);
   $('#delBtn').addEventListener('click', () => deleteServer(s));
   $('#bgFile').addEventListener('change', async e => {
@@ -932,6 +1055,9 @@ function tabSettings() {
       if (f('crossplay').checked && f('bedrockPort').value) body.bedrockPort = +f('bedrockPort').value;
       Object.assign(body.settings, { pvp: f('pvp').checked, allowFlight: f('allowFlight').checked, hardcore: f('hardcore').checked, spawnProtection: +f('spawnProtection').value });
     } else body.settings.allowCheats = f('allowCheats').checked;
+    const nv = body.version;
+    if (java && nv !== s.version && nv !== 'LATEST' && (s.version === 'LATEST' || !versionAtLeast(nv, s.version))
+      && !await confirmDialog(`Switch to Minecraft ${nv}?`, 'Opening a world in an older version of Minecraft than it was last played in can damage or reset parts of it. Make a backup in the Backups tab first. Plugins and mods that don\'t support this version will be skipped.', { ok: 'Switch version' })) return;
     const btn = $('#saveBtn');
     btn.disabled = true;
     try {
@@ -943,11 +1069,24 @@ function tabSettings() {
     } catch (err) { toast(err.message, 'err'); btn.disabled = false; }
   });
 }
-function versionList(edition) {
-  const v = edition === 'java'
-    ? ['LATEST', 'SNAPSHOT', '1.21.4', '1.21.1', '1.20.6', '1.20.4', '1.20.1', '1.19.4', '1.18.2', '1.16.5', '1.12.2', '1.8.9']
-    : ['LATEST', 'PREVIEW'];
-  return `<datalist id="verList">${v.map(x => `<option value="${x}">`).join('')}</datalist>`;
+// A version dropdown: Latest first, then every release the chosen software
+// has, loaded from the panel (which asks Mojang, Paper, Fabric and so on).
+const VERSIONS = {};
+function versionSelect(name, type, current, id = '') {
+  const fixed = type === 'BEDROCK' ? [['LATEST', 'Latest release'], ['PREVIEW', 'Preview (beta)']] : [['LATEST', 'Latest release']];
+  const extra = current && !fixed.some(([v]) => v === current) ? [[current, current]] : [];
+  return `<select class="input" name="${name}" ${id ? `id="${id}"` : ''} data-vtype="${type}">${fixed.concat(extra).map(([v, l]) => `<option value="${esc(v)}" ${v === current ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+}
+async function fillVersions(sel) {
+  if (!sel || sel.dataset.vtype === 'BEDROCK') return;
+  const type = sel.dataset.vtype;
+  try { VERSIONS[type] = VERSIONS[type] || (await api('GET', `versions?type=${type}`)).versions; } catch { return; }
+  if (!sel.isConnected || sel.dataset.vtype !== type) return;
+  const cur = sel.value;
+  const list = VERSIONS[type];
+  const extra = cur !== 'LATEST' && !list.includes(cur) ? `<option value="${esc(cur)}">${esc(cur)} (not offered for ${esc(TYPES[type].name)})</option>` : '';
+  sel.innerHTML = `<option value="LATEST">Latest release${list[0] ? ` (${esc(list[0])})` : ''}</option>${extra}<optgroup label="${esc(TYPES[type].name)} versions">${list.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('')}</optgroup>`;
+  sel.value = cur;
 }
 async function deleteServer(s) {
   const r = await confirmDialog(`Delete ${s.name}?`, 'The server will be stopped and removed from Blockyard.', {
@@ -1130,13 +1269,13 @@ function openCreate() {
             <div class="field full"><label>Server name</label><input class="input" id="wName" maxlength="40" placeholder="${java ? 'Survival World' : 'Bedrock World'}" value="${esc(w.name)}"></div>
             ${java ? `<div class="field full"><label>Software</label><div class="choice-grid three">${Object.entries(TYPES).map(([k, t]) => `
               <button class="choice choice-sm ${w.type === k ? 'selected' : ''}" data-type="${k}"><b>${t.name}${t.rec ? ' <span class="badge badge-x" style="margin-left:4px">Best</span>' : ''}</b><p>${t.desc}</p></button>`).join('')}</div></div>` : ''}
-            <div class="field"><label>Version</label><input class="input" id="wVer" list="verList" value="${esc(w.version)}">${versionList(w.edition)}<span class="hint">LATEST is the newest release.</span></div>
+            <div class="field"><label>Version</label>${versionSelect('wVer', java ? w.type : 'BEDROCK', w.version, 'wVer')}<span class="hint">${java ? 'Pick an older version to play classic Minecraft. Plugins and mods are limited on very old versions.' : 'Bedrock players can only join servers on the same version as their game, so Bedrock servers use the latest release.'}</span></div>
             ${java ? `<div class="field"><label>Memory (RAM)</label><div class="range-wrap"><input type="range" id="wMem" min="512" max="${memMaxMb()}" step="256" value="${w.memory}"><output>${fmtMem(w.memory)}</output></div><span class="hint">${S.system ? fmtBytes(S.system.mem.available) : '?'} free right now. 2 GB is plenty for a few friends.</span></div>` : '<div></div>'}
             <div class="field"><label>Game mode</label>${sel('wGm', w.gamemode, [['survival', 'Survival'], ['creative', 'Creative'], ['adventure', 'Adventure']])}</div>
             <div class="field"><label>Difficulty</label>${sel('wDiff', w.difficulty, [['peaceful', 'Peaceful'], ['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']])}</div>
-            ${java ? `<div class="field full">${CROSSPLAY.includes(w.type)
+            ${java ? `<div class="field full">${!crossplayNote(w.type, w.version)
               ? toggle('wCross', w.crossplay, 'Bedrock crossplay', 'Installs Geyser and Floodgate, so phone, console and Windows players can join this Java server.')
-              : '<div class="toggle-row"><div><b>Bedrock crossplay</b><span>Available with Paper, Purpur or Fabric.</span></div></div>'}</div>` : ''}
+              : `<div class="toggle-row"><div><b>Bedrock crossplay</b><span>${crossplayNote(w.type, w.version)}</span></div></div>`}</div>` : ''}
           </div>
           <p class="faint" style="font-size:12px;margin:18px 0 0">By creating a server you agree to the <a href="https://www.minecraft.net/eula" target="_blank" rel="noopener" style="text-decoration:underline">Minecraft EULA</a>. The first start downloads the server, which can take a few minutes.</p>
         </div>
@@ -1149,7 +1288,13 @@ function openCreate() {
         const mem = $('#wMem', root); if (mem) w.memory = +mem.value;
         const cx = $('[name=wCross]', root); if (cx) w.crossplay = cx.checked;
       };
-      $$('[data-type]', root).forEach(b => b.addEventListener('click', () => { sync(); w.type = b.dataset.type; draw(); }));
+      $$('[data-type]', root).forEach(b => b.addEventListener('click', () => {
+        sync(); w.type = b.dataset.type;
+        if (VERSIONS[w.type] && w.version !== 'LATEST' && !VERSIONS[w.type].includes(w.version)) w.version = 'LATEST';
+        draw();
+      }));
+      fillVersions($('#wVer', root));
+      $('#wVer', root).addEventListener('change', () => { sync(); draw(); });
       const mem = $('#wMem', root);
       if (mem) mem.addEventListener('input', () => { mem.nextElementSibling.textContent = fmtMem(+mem.value); });
       $('[data-back]', root).addEventListener('click', () => { sync(); w.step = 1; draw(); });
@@ -1160,7 +1305,7 @@ function openCreate() {
         try {
           const s = await api('POST', 'servers', {
             name: w.name, edition: w.edition, type: w.type, version: w.version || 'LATEST', memory: w.memory,
-            crossplay: java && CROSSPLAY.includes(w.type) && w.crossplay,
+            crossplay: java && crossplayAllowed(w.type, w.version) && w.crossplay,
             settings: { gamemode: w.gamemode, difficulty: w.difficulty },
           });
           m.close();

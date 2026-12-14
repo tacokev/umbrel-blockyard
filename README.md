@@ -12,8 +12,13 @@ Java and Bedrock server panel in the style of paid game-hosting dashboards.
 
 ## What it does
 
-- Java servers: Paper, Vanilla, Fabric, Purpur or Forge, at any version
-  (the right Java runtime is picked for you).
+- Java servers: Paper, Vanilla, Fabric, Purpur, Forge or NeoForge, at any
+  version they publish, picked from a list (the right Java runtime is picked
+  for you).
+- Plugin, mod and datapack store: search Modrinth and install with one click.
+  The server downloads them, and what they depend on, when it restarts.
+- Live map: BlueMap's 3D map for Java servers; a top-down map drawn by the
+  Blockyard add-on for Bedrock servers.
 - Bedrock servers (the official Bedrock Dedicated Server, emulated on ARM).
 - Crossplay: Geyser and Floodgate on Paper, Purpur or Fabric, so Bedrock
   players can join Java servers.

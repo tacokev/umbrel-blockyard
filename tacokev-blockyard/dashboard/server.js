@@ -35,7 +35,12 @@ function imageType(buf) { // by content, not by what the browser claims
 }
 const backgroundFile = s => s.background ? path.join(BACKGROUNDS_DIR, `${s.id}.${s.background.ext}`) : null;
 const NETWORK = 'blockyard'; // game servers and the panel share this network
-const LIVEMAP_TYPES = ['PAPER', 'PURPUR']; // squaremap is available for these
+const LIVEMAP_TYPES = ['PAPER', 'PURPUR', 'FABRIC', 'FORGE', 'NEOFORGE']; // BlueMap is available for these
+const BLUEMAP_PORT = 8100;
+const MODRINTH = 'https://api.modrinth.com/v2';
+// Modrinth loader categories each server type can use (the image accepts a
+// Paper plugin on Purpur, and a Spigot plugin on Paper).
+const STORE_LOADERS = { PAPER: ['paper', 'spigot'], PURPUR: ['purpur', 'paper', 'spigot'], FABRIC: ['fabric'], FORGE: ['forge'], NEOFORGE: ['neoforge'] };
 const CONFIG = path.join(DATA, 'config.json');
 const PREFIX = 'blockyard-';
 const JAVA_BASE_PORT = 25565, BEDROCK_BASE_PORT = 19132;
@@ -44,8 +49,24 @@ const JAVA_BASE_PORT = 25565, BEDROCK_BASE_PORT = 19132;
 // is used up, so the range doesn't need one port per player.
 const BEDROCK_UDP_BASE = 19200, BEDROCK_UDP_COUNT = 10;
 const IMAGES = { java: 'itzg/minecraft-server', bedrock: 'itzg/minecraft-bedrock-server' };
-const JAVA_TYPES = ['PAPER', 'VANILLA', 'FABRIC', 'PURPUR', 'FORGE'];
+const JAVA_TYPES = ['PAPER', 'VANILLA', 'FABRIC', 'PURPUR', 'FORGE', 'NEOFORGE'];
 const CROSSPLAY_TYPES = ['PAPER', 'PURPUR', 'FABRIC'];
+// Compare Minecraft versions such as 1.8.9, 1.21 and 26.3. LATEST is newest.
+function verParts(v) { return String(v).split(/[.\-]/).map(x => parseInt(x, 10)).filter(n => !isNaN(n)); }
+function versionAtLeast(v, min) {
+  if (!v || /^(LATEST|SNAPSHOT)$/i.test(v)) return true;
+  const a = verParts(v), b = verParts(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) { if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0); }
+  return true;
+}
+// Geyser needs Java 17, so Minecraft 1.17 or newer. Older Paper and Purpur
+// versions get ViaVersion so Geyser (which speaks the newest Java protocol)
+// can still connect. Geyser for Fabric only follows the newest versions.
+function crossplayAllowed(type, version) {
+  if (!CROSSPLAY_TYPES.includes(type)) return false;
+  if (type === 'FABRIC') return versionAtLeast(version, '26.1');
+  return versionAtLeast(version, '1.17');
+}
 const BACKUP_EXCLUDE_DIRS = new Set(['libraries', 'versions', 'cache', '.cache', 'logs', 'crash-reports', 'debug', '.fabric', 'bundler']);
 
 // ---------------------------------------------------------------- utilities
@@ -235,7 +256,7 @@ function javaImageTag(version) {
   const minor = +m[1], patch = +(m[2] || 0);
   if (minor <= 16) return 'java8';
   if (minor < 20 || (minor === 20 && patch < 5)) return 'java17';
-  return 'latest';
+  return 'java21'; // 1.20.5 to 1.21.x; 26.x needs the newer Java in 'latest'
 }
 function imageFor(s) {
   return s.edition === 'java' ? `${IMAGES.java}:${javaImageTag(s.version)}` : `${IMAGES.bedrock}:latest`;
@@ -252,13 +273,19 @@ function buildSpec(s) {
       HARDCORE: st.hardcore, SPAWN_PROTECTION: st.spawnProtection, ENABLE_WHITELIST: st.whitelist,
       LEVEL_TYPE: `minecraft:${st.levelType}`, SEED: st.seed || undefined,
     };
+    // Entries ending in ? are optional: if Modrinth has no build for this
+    // Minecraft version the server still starts, and the console says so.
     const projects = [];
-    if (s.livemap !== false && LIVEMAP_TYPES.includes(s.type)) projects.push('squaremap');
-    if (s.crossplay && CROSSPLAY_TYPES.includes(s.type)) {
+    if (s.livemap !== false && LIVEMAP_TYPES.includes(s.type)) projects.push('bluemap?');
+    for (const m of s.mods || []) projects.push(m.kind === 'datapack' ? `datapack:${m.id}?` : `${m.id}?`);
+    if (s.crossplay && crossplayAllowed(s.type, s.version)) {
       // Floodgate isn't published on Modrinth for Paper, so plugin servers get
       // Geyser and Floodgate from GeyserMC's own download server.
-      if (s.type === 'FABRIC') projects.push('fabric-api', 'geyser', 'floodgate');
-      else env.PLUGINS = ['geyser', 'floodgate'].map(p => `https://download.geysermc.org/v2/projects/${p}/versions/latest/builds/latest/downloads/spigot`).join(',');
+      if (s.type === 'FABRIC') projects.push('fabric-api', 'geyser?', 'floodgate?');
+      else {
+        env.PLUGINS = ['geyser', 'floodgate'].map(p => `https://download.geysermc.org/v2/projects/${p}/versions/latest/builds/latest/downloads/spigot`).join(',');
+        if (!/^LATEST$/i.test(s.version || 'LATEST')) projects.push('viaversion?');
+      }
       // Geyser uses NetherNet: Bedrock players handshake over TCP on the Bedrock
       // port, then play over UDP on the same port number. Geyser tells them which
       // address to use, which inside Docker must be set to the Umbrel's LAN
@@ -270,7 +297,10 @@ function buildSpec(s) {
         bindings[`${s.bedrockPort}/${proto}`] = [{ HostPort: String(s.bedrockPort) }];
       }
     }
-    if (projects.length) env.MODRINTH_PROJECTS = projects.join(',');
+    if (projects.length) {
+      env.MODRINTH_PROJECTS = projects.join(',');
+      env.MODRINTH_DOWNLOAD_DEPENDENCIES = 'required';
+    }
     ports['25565/tcp'] = {};
     bindings['25565/tcp'] = [{ HostPort: String(s.port) }];
   } else {
@@ -388,6 +418,7 @@ async function startServer(s) {
   }
   const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;
   if (crossplay) await patchGeyserPort(s).catch(() => {});
+  if (mapKind(s) === 'bluemap') await ensureBlueMapConfig(s).catch(e => console.error(`[${s.id}] could not prepare BlueMap:`, e.message));
   const info = await ensureContainer(s);
   if (!info.State.Running) await docker('POST', `/containers/${cname(s)}/start`);
   if (crossplay) watchGeyserConfig(s);
@@ -849,7 +880,7 @@ async function bedrockInventory(s, name) {
 const icons = { status: 'missing', progress: 0, version: null, error: null, dir: null };
 function fetchUrl(url, onData) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Blockyard' } }, res => {
+    https.get(url, { headers: { 'User-Agent': `Blockyard/${process.env.BLOCKYARD_VERSION || 'dev'} (github.com/tacokev/umbrel-blockyard)` } }, res => {
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
         res.resume();
         return fetchUrl(new URL(res.headers.location, url).href, onData).then(resolve, reject);
@@ -860,6 +891,7 @@ function fetchUrl(url, onData) {
   });
 }
 const fetchJson = url => fetchUrl(url, (res, _len, resolve, reject) => readAll(res).then(b => resolve(JSON.parse(b.toString())), reject));
+const fetchText = url => fetchUrl(url, (res, _len, resolve, reject) => readAll(res).then(b => resolve(b.toString()), reject));
 const fetchFile = (url, dest, onProgress) => fetchUrl(url, (res, len, resolve, reject) => {
   let got = 0;
   res.on('data', c => { got += c.length; if (len) onProgress(got / len); });
@@ -953,7 +985,7 @@ function iconFile(id) {
 
 // ---------------------------------------------------------------- network
 // A private network shared by the panel and the game servers, so the panel can
-// reach squaremap's web server inside Java containers.
+// reach BlueMap's web server inside Java containers.
 async function ensureNetwork() {
   try { await docker('GET', `/networks/${NETWORK}`); } catch (e) {
     if (e.status !== 404) throw e;
@@ -1127,21 +1159,42 @@ function chunkPixels(ch) {
 }
 function mapKind(s) {
   if (s.edition === 'bedrock') return 'bedrock';
-  if (LIVEMAP_TYPES.includes(s.type)) return s.livemap === false ? 'off' : 'squaremap';
+  if (LIVEMAP_TYPES.includes(s.type)) return s.livemap === false ? 'off' : 'bluemap';
   return 'unsupported';
 }
-function proxySquaremap(s, rest, url, req, res) {
-  const preq = http.request({ host: cname(s), port: 8080, path: '/' + rest + url.search, method: 'GET', headers: { accept: req.headers.accept || '*/*' }, timeout: 10000 }, pres => {
-    const headers = {};
-    for (const k of ['content-type', 'content-length', 'cache-control', 'last-modified', 'etag']) if (pres.headers[k]) headers[k] = pres.headers[k];
-    res.writeHead(pres.statusCode, headers);
+// BlueMap needs permission to download Minecraft's client resources (covered by
+// the Minecraft EULA, which creating a server already accepts) before it can
+// render anything. It writes its other settings with defaults on first start.
+async function ensureBlueMapConfig(s) {
+  const dir = path.join(serverDir(s), ['PAPER', 'PURPUR'].includes(s.type) ? 'plugins/BlueMap' : 'config/bluemap');
+  const file = path.join(dir, 'core.conf');
+  let text = await fsp.readFile(file, 'utf8').catch(() => null);
+  if (text === null) {
+    await fsp.mkdir(dir, { recursive: true });
+    text = `# Written by Blockyard. BlueMap adds its other settings with their defaults.\naccept-download: true\nrender-thread-count: ${os.cpus().length >= 6 ? 2 : 1}\n`;
+  } else if (/accept-download:\s*false/.test(text)) text = text.replace(/accept-download:\s*false/, 'accept-download: true');
+  else return;
+  await fsp.writeFile(file, text);
+  // The server runs as uid 1000; let BlueMap write next to its config.
+  for (let d = dir; d.startsWith(serverDir(s) + path.sep); d = path.dirname(d)) await fsp.chown(d, 1000, 1000).catch(() => {});
+  await fsp.chown(file, 1000, 1000).catch(() => {});
+}
+function proxyLivemap(s, rest, url, req, res) {
+  const headers = { accept: req.headers.accept || '*/*' };
+  if (req.headers['accept-encoding']) headers['accept-encoding'] = req.headers['accept-encoding'];
+  const preq = http.request({ host: cname(s), port: BLUEMAP_PORT, path: '/' + rest + url.search, method: 'GET', headers, timeout: 10000 }, pres => {
+    pres.socket.setTimeout(0); // live updates stream for as long as the map is open
+    const out = {};
+    for (const k of ['content-type', 'content-length', 'content-encoding', 'cache-control', 'last-modified', 'etag']) if (pres.headers[k]) out[k] = pres.headers[k];
+    res.writeHead(pres.statusCode, out);
     pres.pipe(res);
+    req.on('close', () => pres.destroy());
   });
   preq.on('timeout', () => preq.destroy(new Error('timeout')));
   preq.on('error', () => {
     if (res.headersSent) return res.end();
     res.writeHead(502, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end('<!doctype html><body style="background:#0b0f17;color:#9aa3b8;font:15px system-ui;display:grid;place-items:center;height:100vh;margin:0;text-align:center"><div><b style="color:#e7eaf3">The live map isn\'t available yet.</b><br>It starts with the server. If you just turned it on, restart the server and give it a minute.</div></body>');
+    res.end('<!doctype html><body style="background:#0b0f17;color:#9aa3b8;font:15px system-ui;display:grid;place-items:center;height:100vh;margin:0;text-align:center"><div><b style="color:#e7eaf3">The live map isn\'t available yet.</b><br>BlueMap starts with the server. If you just turned it on, restart the server and give it a minute or two.</div></body>');
   });
   preq.end();
 }
@@ -1229,7 +1282,7 @@ route('POST', '/api/servers', async (req, res) => {
   if (!/^[\w.\-]+$/.test(version)) throw httpErr(400, 'Version can only contain letters, numbers, dots and dashes');
   const memory = Math.max(512, Math.min(32768, parseInt(b.memory, 10) || 2048));
   const used = usedPorts();
-  const crossplay = edition === 'java' && !!b.crossplay && CROSSPLAY_TYPES.includes(type);
+  const crossplay = edition === 'java' && !!b.crossplay && crossplayAllowed(type, version);
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 20) || 'server';
   const s = {
     id: `${slug}-${crypto.randomBytes(2).toString('hex')}`,
@@ -1269,8 +1322,8 @@ route('PATCH', '/api/servers/:id', async (req, res, p) => {
     if ((s.edition === 'java' ? used.tcp : used.udp).has(port)) throw httpErr(400, 'Another Blockyard server already uses that port');
     s.port = port;
   }
-  if ('crossplay' in b) s.crossplay = s.edition === 'java' && !!b.crossplay && CROSSPLAY_TYPES.includes(s.type);
-  if (s.edition === 'java' && !CROSSPLAY_TYPES.includes(s.type)) s.crossplay = false;
+  if ('crossplay' in b) s.crossplay = s.edition === 'java' && !!b.crossplay;
+  if (s.edition === 'java' && !crossplayAllowed(s.type, s.version)) s.crossplay = false;
   if (s.crossplay) {
     if ('bedrockPort' in b) {
       const bp = parseInt(b.bedrockPort, 10);
@@ -1398,6 +1451,116 @@ route('DELETE', '/api/servers/:id/background', async (req, res, p) => {
   const s = getServer(p.id);
   if (s.background) await fsp.rm(backgroundFile(s), { force: true });
   delete s.background;
+  await saveStore();
+  send(res, 200, await publicServer(s));
+});
+
+// ---------------------------------------------------------------- versions
+// Release versions each server type can run, newest first, cached for an hour.
+const versionCache = new Map();
+const byVersionDesc = (a, b) => { const x = verParts(a), y = verParts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (y[i] || 0) - (x[i] || 0); return 0; };
+async function mojangReleases() {
+  const m = await fetchJson('https://piston-meta.mojang.com/mc/game/version_manifest_v2.json');
+  return m.versions.filter(v => v.type === 'release').map(v => v.id);
+}
+async function versionsFor(type) {
+  const hit = versionCache.get(type);
+  if (hit && Date.now() - hit.at < 3600e3) return hit.list;
+  let list;
+  if (type === 'PAPER') {
+    const d = await fetchJson('https://fill.papermc.io/v3/projects/paper');
+    list = Object.values(d.versions).flat().filter(v => !/-/.test(v));
+  } else if (type === 'PURPUR') {
+    list = (await fetchJson('https://api.purpurmc.org/v2/purpur')).versions;
+  } else if (type === 'FABRIC') {
+    list = (await fetchJson('https://meta.fabricmc.net/v2/versions/game')).filter(v => v.stable).map(v => v.version);
+  } else if (type === 'FORGE') {
+    list = [...new Set(Object.keys((await fetchJson('https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json')).promos).map(k => k.replace(/-(latest|recommended)$/, '')))];
+  } else if (type === 'NEOFORGE') {
+    // NeoForge numbers its builds after the Minecraft version: 21.1.x is 1.21.1, 26.3.x is 26.3.
+    const xml = await fetchText('https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml');
+    const have = new Set([...xml.matchAll(/<version>(\d+)\.(\d+)\./g)].map(m => `${m[1]}.${m[2]}`));
+    list = (await mojangReleases()).filter(v => {
+      const p = verParts(v);
+      return p[0] === 1 ? have.has(`${p[1]}.${p[2] || 0}`) : have.has(`${p[0]}.${p[1] || 0}`);
+    });
+  } else if (type === 'BEDROCK') {
+    list = [];
+  } else list = await mojangReleases();
+  list = [...new Set(list)].sort(byVersionDesc);
+  versionCache.set(type, { at: Date.now(), list });
+  return list;
+}
+route('GET', '/api/versions', async (req, res, p, url) => {
+  const type = String(url.searchParams.get('type') || 'VANILLA').toUpperCase();
+  if (!JAVA_TYPES.includes(type) && type !== 'BEDROCK') throw httpErr(400, 'Unknown server type');
+  try { send(res, 200, { type, versions: await versionsFor(type) }); } catch (e) { throw httpErr(502, `Couldn't load the version list: ${e.message}`); }
+});
+
+// ---------------------------------------------------------------- mod store
+// Mods, plugins and datapacks from Modrinth. Installing adds the project to
+// the server's list; the server image downloads it (and anything it needs)
+// on the next start, and removes it again once it's taken off the list.
+async function gameVersionOf(s) {
+  if (s.version && !/^(LATEST|SNAPSHOT)$/i.test(s.version)) return s.version;
+  try {
+    const fh = await fsp.open(path.join(serverDir(s), 'logs/latest.log'));
+    try {
+      const { buffer, bytesRead } = await fh.read(Buffer.alloc(65536), 0, 65536, 0);
+      const m = /Starting minecraft server version (\S+)/.exec(buffer.toString('utf8', 0, bytesRead));
+      if (m) return m[1];
+    } finally { await fh.close(); }
+  } catch { /* never started */ }
+  return null;
+}
+function storeKinds(s) {
+  if (s.edition !== 'java') return [];
+  const kinds = [];
+  if (STORE_LOADERS[s.type]) kinds.push(['PAPER', 'PURPUR'].includes(s.type) ? 'plugin' : 'mod');
+  kinds.push('datapack');
+  return kinds;
+}
+route('GET', '/api/servers/:id/store', async (req, res, p, url) => {
+  const s = getServer(p.id);
+  const kinds = storeKinds(s);
+  if (!kinds.length) throw httpErr(400, 'Bedrock servers use add-ons, which Modrinth doesn\'t have.');
+  const kind = kinds.includes(url.searchParams.get('kind')) ? url.searchParams.get('kind') : kinds[0];
+  const q = String(url.searchParams.get('q') || '').slice(0, 100);
+  const offset = Math.max(0, Math.min(1000, parseInt(url.searchParams.get('offset'), 10) || 0));
+  const gameVersion = await gameVersionOf(s);
+  const facets = [kind === 'datapack' ? ['categories:datapack'] : STORE_LOADERS[s.type].map(l => `categories:${l}`)];
+  if (kind !== 'datapack') facets.push(['server_side:required', 'server_side:optional']);
+  if (gameVersion) facets.push([`versions:${gameVersion}`]);
+  const qs = new URLSearchParams({ query: q, facets: JSON.stringify(facets), limit: '20', offset: String(offset), index: q ? 'relevance' : 'downloads' });
+  let d;
+  try { d = await fetchJson(`${MODRINTH}/search?${qs}`); } catch (e) { throw httpErr(502, `Couldn't reach Modrinth: ${e.message}`); }
+  const installed = new Set((s.mods || []).map(m => m.id));
+  send(res, 200, {
+    kind, kinds, gameVersion, total: d.total_hits, offset,
+    hits: d.hits.map(h => ({
+      id: h.project_id, slug: h.slug, title: h.title, description: h.description, author: h.author,
+      icon: h.icon_url || null, downloads: h.downloads, categories: h.display_categories || [],
+      url: `https://modrinth.com/${h.project_type}/${h.slug}`, installed: installed.has(h.project_id),
+    })),
+  });
+});
+route('POST', '/api/servers/:id/mods', async (req, res, p) => {
+  const s = getServer(p.id);
+  const b = await readJson(req);
+  const kinds = storeKinds(s);
+  if (!kinds.includes(b.kind)) throw httpErr(400, 'This server can\'t use that kind of project');
+  if (!/^[A-Za-z0-9]{8}$/.test(String(b.id || ''))) throw httpErr(400, 'Invalid project');
+  // Look the project up ourselves rather than trusting the browser's copy.
+  let proj;
+  try { proj = await fetchJson(`${MODRINTH}/project/${b.id}`); } catch { throw httpErr(404, 'That project isn\'t on Modrinth'); }
+  s.mods = (s.mods || []).filter(m => m.id !== proj.id);
+  s.mods.push({ id: proj.id, slug: proj.slug, title: String(proj.title).slice(0, 80), icon: proj.icon_url || null, kind: b.kind, addedAt: new Date().toISOString() });
+  await saveStore();
+  send(res, 200, await publicServer(s));
+});
+route('DELETE', '/api/servers/:id/mods/:mid', async (req, res, p) => {
+  const s = getServer(p.id);
+  s.mods = (s.mods || []).filter(m => m.id !== p.mid);
   await saveStore();
   send(res, 200, await publicServer(s));
 });
@@ -1553,7 +1716,7 @@ async function main() {
       if (lm && req.method === 'GET') {
         const s = getServer(decodeURIComponent(lm[1]));
         if (!lm[2]) { res.writeHead(302, { Location: `${url.pathname}/` }); return res.end(); }
-        return proxySquaremap(s, lm[2].slice(1), url, req, res);
+        return proxyLivemap(s, lm[2].slice(1), url, req, res);
       }
       if (url.pathname.startsWith('/api/')) {
         for (const r of routes) {

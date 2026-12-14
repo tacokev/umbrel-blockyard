@@ -2,19 +2,19 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.1.3"
+version: "1.2.0"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
   Blockyard turns your Umbrel into a Minecraft server host. Create Java servers
-  (Paper, Vanilla, Fabric, Purpur or Forge) and Bedrock servers in a few clicks,
+  (Paper, Vanilla, Fabric, Purpur, Forge or NeoForge, at old or new versions) and Bedrock servers in a few clicks,
   then run them from a dashboard like the ones paid hosting companies offer.
 
 
   Features: one-click start, stop and restart; a live console with command
   input; CPU, memory, player and uptime stats; player management (whitelist,
   operators, kick, ban, and a view of each player's inventory); a full settings editor; a file manager with upload and
-  editing; one-click backups and restores; and a live map of each world with players moving around.
+  editing; one-click backups and restores; a store for one-click plugin, mod and datapack installs from Modrinth; and a live map of each world with players moving around (BlueMap's 3D map on Java servers).
 
 
   Optional crossplay installs Geyser and Floodgate on Paper, Purpur or Fabric
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Fixes Bedrock players getting an error when joining crossplay servers. Memory use is now shown against what Java really needs. Restart crossplay servers after updating."
+releaseNotes: "New Plugins/Mods tab: search Modrinth and install plugins, mods and datapacks with one click. The Java live map is now BlueMap, a 3D map with all dimensions. Create servers for older Minecraft versions from a version list, and run NeoForge. Restart your servers after updating."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

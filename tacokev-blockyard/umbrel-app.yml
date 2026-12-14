@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.4.0"
+version: "1.4.1"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "The inventory viewer now looks like the game's own inventory screen: real 3D blocks and items, the player's skin, the enchantment shimmer, durability bars and the game's tooltips. The first time you open it, Blockyard downloads Minecraft's textures from Mojang (about 40 MB)."
+releaseNotes: "In the inventory viewer, players now wear their armor like in game, dyed leather armor shows its real colour, and the enchantment shimmer moves at the game's gentle pace."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

@@ -98,7 +98,7 @@
     const shift = tr ? [translate[0] + tr[0] * 16, translate[1] + tr[1] * 16, translate[2] + tr[2] * 16] : translate;
     if (t === 'model') {
       const m = await loadModel(node.model);
-      if (m) parts.push({ model: m, tints: (node.tints || []).map(tintRGB), shift });
+      if (m) parts.push({ model: m, tints: (node.tints || []).map(tintRGB), rawTints: node.tints || [], shift });
     } else if (t === 'composite') {
       for (const n of node.models || []) await collect(n, parts, shift);
     } else if (t === 'select') {
@@ -204,6 +204,10 @@
       east: [u + d + w, v + d, u + d + w + d, v + d + h],
       north: [u + d + w + d, v + d, u + d + w + d + w, v + d + h],
     };
+    if (opts.mirror) { // the game's mirrored parts: left and right swap, every face flips sideways
+      [R.west, R.east] = [R.east, R.west];
+      for (const k of Object.keys(R)) R[k] = [R[k][2], R[k][1], R[k][0], R[k][3]];
+    }
     const g = opts.inflate || 0;
     const f = from.map(x => x - g), t = to.map(x => x + g);
     return Object.keys(R).map(dir => ({ corners: faceCorners(dir, f, t), n: NORMALS[dir], tex, uv: R[dir], px: true, rot: 0, tint: opts.tint || null }));
@@ -368,9 +372,10 @@
 
   // ------------------------------------------------------------ items
   const itemCache = new Map();
-  MC.renderItem = (id, px = 64) => {
-    const key = `${strip(id)}@${px}`;
-    if (!itemCache.has(key)) itemCache.set(key, renderItemNow(strip(id), px));
+  // color: a dye colour from the item's data (dyed leather armor), if any.
+  MC.renderItem = (id, px = 64, color = null) => {
+    const key = `${strip(id)}@${px}${color != null ? `#${color}` : ''}`;
+    if (!itemCache.has(key)) itemCache.set(key, renderItemNow(strip(id), px, color));
     return itemCache.get(key);
   };
   async function itemParts(id) {
@@ -386,8 +391,9 @@
     }
     return parts;
   }
-  async function renderItemNow(id, px) {
-    const parts = await itemParts(id);
+  async function renderItemNow(id, px, color) {
+    let parts = await itemParts(id);
+    if (color != null) parts = parts.map(p => (p.rawTints ? { ...p, tints: p.rawTints.map(t => (strip(t.type) === 'dye' ? rgbOf(color) : tintRGB(t))) } : p));
     if (!parts.length) return null;
     const c = document.createElement('canvas');
     c.width = c.height = px;
@@ -511,7 +517,48 @@
   // ------------------------------------------------------------ player
   // The player in the inventory's black box, built from their skin the way the
   // game's player model is (with the outer layers slightly larger).
-  MC.renderPlayer = async (skinUrl, slim, w, h, k) => {
+  // Worn armor, drawn the way the game does: helmet, chestplate and boots one
+  // pixel out from the body, leggings half a pixel out, with the textures
+  // from entity/equipment. Leather is dyed (brown unless we know the colour).
+  const ARMOR_MATERIAL = { leather: 'leather', chainmail: 'chainmail', iron: 'iron', golden: 'gold', diamond: 'diamond', netherite: 'netherite', copper: 'copper' };
+  function armorMaterial(id) {
+    const n = strip(id);
+    if (n === 'turtle_helmet') return 'turtle_scute';
+    const m = /^([a-z]+)_(helmet|chestplate|leggings|boots)$/.exec(n);
+    return m ? ARMOR_MATERIAL[m[1]] || null : null;
+  }
+  async function armorFaces(armor) {
+    const out = [];
+    const piece = async (slot, layerDir, build) => {
+      const it = armor && armor[slot];
+      const mat = it && armorMaterial(it.id);
+      if (!mat) return;
+      const rel = `textures/entity/equipment/${layerDir}/${mat}.png`;
+      if (!(await getImg(rel))) return;
+      const dyed = mat === 'leather' ? rgbOf(it.color != null ? it.color : 0xA06540) : null;
+      out.push(...build(rel, dyed));
+      if (mat === 'leather' && await getImg(`textures/entity/equipment/${layerDir}/leather_overlay.png`)) out.push(...build(`textures/entity/equipment/${layerDir}/leather_overlay.png`, null));
+    };
+    const o = (inflate, tint, mirror) => ({ inflate, tint, mirror });
+    await piece('head', 'humanoid', (T, c) => box(T, [4, 24, 6], [12, 32, 14], 0, 0, 8, 8, 8, o(1, c)));
+    await piece('chest', 'humanoid', (T, c) => [
+      ...box(T, [4, 12, 8], [12, 24, 12], 16, 16, 8, 12, 4, o(1, c)),
+      ...box(T, [0, 12, 8], [4, 24, 12], 40, 16, 4, 12, 4, o(1, c)),
+      ...box(T, [12, 12, 8], [16, 24, 12], 40, 16, 4, 12, 4, o(1, c, true)),
+    ]);
+    await piece('legs', 'humanoid_leggings', (T, c) => [
+      ...box(T, [4, 12, 8], [12, 24, 12], 16, 16, 8, 12, 4, o(0.5, c)),
+      ...box(T, [4, 0, 8], [8, 12, 12], 0, 16, 4, 12, 4, o(0.5, c)),
+      ...box(T, [8, 0, 8], [12, 12, 12], 0, 16, 4, 12, 4, o(0.5, c, true)),
+    ]);
+    await piece('feet', 'humanoid', (T, c) => [
+      ...box(T, [4, 0, 8], [8, 12, 12], 0, 16, 4, 12, 4, o(1, c)),
+      ...box(T, [8, 0, 8], [12, 12, 12], 0, 16, 4, 12, 4, o(1, c, true)),
+    ]);
+    return out;
+  }
+
+  MC.renderPlayer = async (skinUrl, slim, w, h, k, armor) => {
     const rel = skinUrl ? null : 'textures/entity/player/wide/steve.png';
     let img = skinUrl ? await loadImage(skinUrl) : await getImg(rel);
     if (!img) img = await getImg('textures/entity/player/wide/steve.png');
@@ -539,7 +586,7 @@
       box(T, [8, 0, 8], [12, 12, 12], 0, 48, 4, 12, 4, { inflate: 0.25 }),
     );
     // Facing us (south), so the skin's right arm and leg are on our left.
-    const faces = parts.flat();
+    const faces = [...parts.flat(), ...await armorFaces(armor)];
     const c = document.createElement('canvas');
     c.width = w * k; c.height = h * k;
     const ctx = c.getContext('2d');
@@ -549,29 +596,12 @@
     return c;
   };
 
-  // ------------------------------------------------------------ glint
-  MC.glintFrame = async (itemCanvas, t) => {
-    const g = await getImg('textures/misc/enchanted_glint_item.png');
-    if (!g || !itemCanvas) return null;
-    const c = document.createElement('canvas');
-    c.width = itemCanvas.width; c.height = itemCanvas.height;
-    const x = c.getContext('2d');
-    x.imageSmoothingEnabled = false;
-    const s = c.width * 2;
-    const off = ((t / 3000) % 1) * s;
-    x.save();
-    x.rotate(-10 * DEG);
-    for (let i = -2; i <= 2; i++) x.drawImage(g, off + i * s - s, -s / 2, s, s * 2);
-    x.restore();
-    x.globalCompositeOperation = 'destination-in';
-    x.drawImage(itemCanvas, 0, 0);
-    return c;
-  };
 
   // ------------------------------------------------------------ inventory screen
   // The survival inventory, laid out exactly like the game's (176x166 GUI
   // pixels on gui/container/inventory.png), drawn at scale k.
   const ARMOR_SLOTS = [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']];
+  const iconKey = it => (it.color != null ? `${it.id}#${it.color}` : it.id);
   MC.inventoryLayout = () => {
     const slots = [];
     ARMOR_SLOTS.forEach(([key, empty], i) => slots.push({ key, x: 8, y: 8 + i * 18, empty }));
@@ -592,7 +622,7 @@
     await Promise.all([loadFont(), MC.loadLang(), ...gui.map(async rel => syncImgs.set(rel, await getImg(rel))),
       getImg('textures/misc/enchanted_glint_item.png').then(i => { glintImg = i; })]);
     const icons = new Map();
-    await Promise.all(items.filter(Boolean).map(async it => { if (!icons.has(it.id)) icons.set(it.id, await MC.renderItem(it.id, 16 * k).catch(() => null)); }));
+    await Promise.all(items.filter(Boolean).map(async it => { const key = iconKey(it); if (!icons.has(key)) icons.set(key, await MC.renderItem(it.id, 16 * k, it.color).catch(() => null)); }));
     return icons;
   };
   // Draw one item in a slot at GUI position (x, y): icon, glint, durability
@@ -626,11 +656,12 @@
     const gx = g.getContext('2d');
     gx.clearRect(0, 0, g.width, g.height);
     gx.globalCompositeOperation = 'source-over';
-    const size = g.width * 8, off = ((t || 0) / 3000 % 1) * size;
+    // A slow drift, like the game's: right and down, each on its own loop.
+    const size = g.width * 8, tt = t || 0;
+    const offX = (tt % 40000) / 40000 * size, offY = (tt % 25000) / 25000 * size;
     gx.save();
     gx.rotate(-10 * DEG);
-    gx.drawImage(glintImg, -off, -off / 2, size, size);
-    gx.drawImage(glintImg, size - off, -off / 2, size, size);
+    for (const dx of [-size, 0]) for (const dy of [-size, 0]) gx.drawImage(glintImg, dx + offX - size / 2, dy + offY - size / 2, size, size);
     gx.restore();
     gx.globalCompositeOperation = 'destination-in';
     gx.drawImage(icon, 0, 0);
@@ -650,7 +681,7 @@
     for (const it of inv.inventory || []) bySlot[it.slot] = it;
     for (const s of L.slots) {
       const it = typeof s.key === 'number' ? bySlot[s.key] : (inv.armor || {})[s.key];
-      if (it) MC.drawSlotItem(ctx, it, icons.get(it.id), s.x, s.y, k, t);
+      if (it) MC.drawSlotItem(ctx, it, icons.get(iconKey(it)), s.x, s.y, k, t);
       else if (s.empty) { const e = imgSync(`textures/gui/sprites/container/slot/${s.empty}.png`); if (e) ctx.drawImage(e, s.x * k, s.y * k, 16 * k, 16 * k); }
       if (hover != null && hover === s.key) { ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(s.x * k, s.y * k, 16 * k, 16 * k); }
     }
@@ -664,7 +695,7 @@
     for (const it of items || []) bySlot[it.slot] = it;
     for (const s of L.slots) {
       const it = bySlot[s.key];
-      if (it) MC.drawSlotItem(ctx, it, icons.get(it.id), s.x, s.y, k, t);
+      if (it) MC.drawSlotItem(ctx, it, icons.get(iconKey(it)), s.x, s.y, k, t);
       if (hover != null && hover === s.key) { ctx.fillStyle = 'rgba(255,255,255,0.5)'; ctx.fillRect(s.x * k, s.y * k, 16 * k, 16 * k); }
     }
   };

@@ -599,7 +599,7 @@ async function openInventory(name) {
     const r = await fetch(`api/servers/${s.id}/players/${encodeURIComponent(inv.name || name)}/skin`);
     if (r.ok) { slim = r.headers.get('X-Skin-Model') === 'slim'; skinUrl = URL.createObjectURL(await r.blob()); }
   } catch { /* default skin */ }
-  const player = await MC.renderPlayer(skinUrl, slim, 49, 70, k);
+  const player = await MC.renderPlayer(skinUrl, slim, 49, 70, k, inv.armor);
   const hud = await drawHud(inv.stats || {}, k);
   if (!m.el.isConnected) return;
 

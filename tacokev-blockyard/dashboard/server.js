@@ -876,6 +876,10 @@ function javaItem(it, slot) {
   if (ench.length) out.enchantments = ench;
   const damage = c['minecraft:damage'] != null ? c['minecraft:damage'] : tag.Damage;
   if (damage) out.damage = damage;
+  // Dyed leather armor: a number, or { rgb } in some versions; older saves keep it in display.color.
+  let dye = c['minecraft:dyed_color'] != null ? c['minecraft:dyed_color'] : tag.display && tag.display.color;
+  if (dye && typeof dye === 'object') dye = dye.rgb;
+  if (typeof dye === 'number') out.color = dye & 0xFFFFFF;
   return out;
 }
 const DIMENSIONS = { 0: 'minecraft:overworld', '-1': 'minecraft:the_nether', 1: 'minecraft:the_end' };

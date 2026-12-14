@@ -880,9 +880,6 @@ function javaItem(it, slot) {
   let dye = c['minecraft:dyed_color'] != null ? c['minecraft:dyed_color'] : tag.display && tag.display.color;
   if (dye && typeof dye === 'object') dye = dye.rgb;
   if (typeof dye === 'number') out.color = dye & 0xFFFFFF;
-  // Armor trim: which pattern, in which material.
-  const trim = c['minecraft:trim'] || tag.Trim;
-  if (trim && typeof trim.material === 'string' && typeof trim.pattern === 'string') out.trim = { material: trim.material, pattern: trim.pattern };
   return out;
 }
 const DIMENSIONS = { 0: 'minecraft:overworld', '-1': 'minecraft:the_nether', 1: 'minecraft:the_end' };

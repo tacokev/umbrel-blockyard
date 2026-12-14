@@ -16,7 +16,7 @@ services:
       HOST_DATA_DIR: ${APP_DATA_DIR}/data
       # umbrelOS replaces only this file and umbrel-app.yml on app updates, so
       # the panel code is fetched by version tag here (and cached in /data).
-      BLOCKYARD_VERSION: "1.4.2"
+      BLOCKYARD_VERSION: "1.4.3"
     volumes:
       - ${APP_DATA_DIR}/data:/data
       # Needed to create and control the per-server Minecraft containers.

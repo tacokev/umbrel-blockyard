@@ -18,39 +18,8 @@
     return new Promise(res => { const i = new Image(); i.onload = () => res(i); i.onerror = () => res(null); i.src = src; });
   }
   function getImg(rel) {
-    if (!imgCache.has(rel)) {
-      // Armor trim textures aren't files: the game makes them by recolouring a
-      // gray pattern with a material's palette. Item icons name them
-      // trims/items/<piece>_trim_<material>; the worn armor layer uses
-      // trims/entity/<layer>/<pattern>@<material> (our own naming).
-      const it = /^textures\/trims\/items\/([a-z]+)_trim_([a-z_]+)\.png$/.exec(rel);
-      const en = /^textures\/trims\/entity\/(humanoid(?:_leggings)?)\/([a-z_]+)@([a-z_]+)\.png$/.exec(rel);
-      imgCache.set(rel, it ? paletted(`textures/trims/items/${it[1]}_trim.png`, it[2])
-        : en ? paletted(`textures/trims/entity/${en[1]}/${en[2]}.png`, en[3]) : loadImage(BASE + rel));
-    }
+    if (!imgCache.has(rel)) imgCache.set(rel, loadImage(BASE + rel));
     return imgCache.get(rel);
-  }
-  async function paletted(baseRel, material) {
-    const [base, key, pal] = await Promise.all([getImg(baseRel), getImg('textures/palettes/trim_base.png'), getImg(`textures/palettes/trim/${material}.png`)]);
-    if (!base || !key || !pal) return null;
-    const pixels = img => {
-      const c = document.createElement('canvas');
-      c.width = img.width; c.height = img.height;
-      const x = c.getContext('2d');
-      x.drawImage(img, 0, 0);
-      return { c, x, d: x.getImageData(0, 0, c.width, c.height) };
-    };
-    const K = pixels(key).d.data, P = pixels(pal).d.data;
-    const map = new Map();
-    for (let o = 0; o < Math.min(K.length, P.length); o += 4) map.set((K[o] << 16) | (K[o + 1] << 8) | K[o + 2], [P[o], P[o + 1], P[o + 2]]);
-    const B = pixels(base), D = B.d.data;
-    for (let o = 0; o < D.length; o += 4) {
-      if (!D[o + 3]) continue;
-      const m = map.get((D[o] << 16) | (D[o + 1] << 8) | D[o + 2]);
-      if (m) { D[o] = m[0]; D[o + 1] = m[1]; D[o + 2] = m[2]; }
-    }
-    B.x.putImageData(B.d, 0, 0);
-    return B.c;
   }
   MC.image = getImg;
   const texRel = t => `textures/${strip(t)}.png`;
@@ -135,12 +104,12 @@
     } else if (t === 'select') {
       let pick = null;
       const prop = strip(node.property);
-      const want = prop === 'display_context' ? 'gui' : prop === 'trim_material' && info.trim ? strip(info.trim.material) : null;
+      const want = prop === 'display_context' ? 'gui' : null;
       if (want) {
         const c = (node.cases || []).find(c => [].concat(c.when).map(strip).includes(want));
         if (c) pick = c.model;
       }
-      // An untrimmed armor piece has no trim: use the plain model, not the first case.
+      // Armor without a trim uses its plain model, not the first trim case.
       const first = prop === 'trim_material' ? null : node.cases && node.cases[0] && node.cases[0].model;
       await collect(pick || node.fallback || first, parts, shift, info);
     } else if (t === 'condition') {
@@ -407,11 +376,10 @@
 
   // ------------------------------------------------------------ items
   const itemCache = new Map();
-  // info: the item's data that changes its picture: { color } for dyed
-  // leather, { trim: { material, pattern } } for trimmed armor.
+  // info: the item's data that changes its picture: { color } for dyed leather.
   MC.renderItem = (id, px = 64, info = {}) => {
-    const color = info.color != null ? info.color : null, trim = info.trim ? strip(info.trim.material) : '';
-    const key = `${strip(id)}@${px}${color != null ? `#${color}` : ''}${trim ? `~${trim}` : ''}`;
+    const color = info.color != null ? info.color : null;
+    const key = `${strip(id)}@${px}${color != null ? `#${color}` : ''}`;
     if (!itemCache.has(key)) itemCache.set(key, renderItemNow(strip(id), px, color, info));
     return itemCache.get(key);
   };
@@ -598,15 +566,6 @@
       const dyed = mat === 'leather' ? rgbOf(it.color != null ? it.color : 0xA06540) : null;
       out.push(...build(rel, dyed));
       if (mat === 'leather' && await getImg(`textures/entity/equipment/${layerDir}/leather_overlay.png`)) out.push(...build(`textures/entity/equipment/${layerDir}/leather_overlay.png`, null));
-      // Armor trim: the pattern in the material's colours, a shade darker when
-      // trim and armor are the same material, so it still shows.
-      const tr = it.trim;
-      if (tr && typeof tr.pattern === 'string' && typeof tr.material === 'string') {
-        let tm = strip(tr.material);
-        if (tm === mat && await getImg(`textures/palettes/trim/${tm}_darker.png`)) tm += '_darker';
-        const rel = `textures/trims/entity/${layerDir}/${strip(tr.pattern)}@${tm}.png`;
-        if (await getImg(rel)) out.push(...build(rel, null));
-      }
     };
     const o = (inflate, tint, mirror) => ({ inflate, tint, mirror });
     await piece('head', 'humanoid', (T, c) => box(T, [4, 24, 6], [12, 32, 14], 0, 0, 8, 8, 8, o(1, c)));
@@ -670,7 +629,7 @@
   // The survival inventory, laid out exactly like the game's (176x166 GUI
   // pixels on gui/container/inventory.png), drawn at scale k.
   const ARMOR_SLOTS = [['head', 'helmet'], ['chest', 'chestplate'], ['legs', 'leggings'], ['feet', 'boots']];
-  const iconKey = it => `${it.id}${it.color != null ? `#${it.color}` : ''}${it.trim ? `~${strip(it.trim.material)}` : ''}`;
+  const iconKey = it => `${it.id}${it.color != null ? `#${it.color}` : ''}`;
   MC.inventoryLayout = () => {
     const slots = [];
     ARMOR_SLOTS.forEach(([key, empty], i) => slots.push({ key, x: 8, y: 8 + i * 18, empty }));
@@ -777,18 +736,9 @@
 
   // Tooltip lines like the game's: name (aqua when enchanted, italic when
   // renamed), enchantments in gray (curses in red), then durability and id.
-  const TRIM_COLORS = { amethyst: '#9A5CC6', copper: '#B4684D', diamond: '#6EECD2', emerald: '#11A036', gold: '#DEB12D', iron: '#ECECEC', lapis: '#416E97', netherite: '#625859', quartz: '#E3D4C4', redstone: '#971607', resin: '#FC7812' };
   MC.tooltipLines = it => {
     const ench = (it.enchantments || []);
     const lines = [{ text: it.name || MC.itemName(it.id), color: ench.length ? '#55FFFF' : '#FFFFFF', italic: !!it.name }];
-    if (it.trim && typeof it.trim.material === 'string' && typeof it.trim.pattern === 'string') {
-      const tm = strip(it.trim.material), tp = strip(it.trim.pattern);
-      const col = TRIM_COLORS[tm] || '#AAAAAA';
-      const nm = (key, fb) => (lang && lang[key]) || fb.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
-      lines.push({ text: (lang && lang['item.minecraft.smithing_template.upgrade']) || 'Upgrade:', color: '#AAAAAA' },
-        { text: ` ${nm(`trim_pattern.minecraft.${tp}`, `${tp} Armor Trim`)}`, color: col },
-        { text: ` ${nm(`trim_material.minecraft.${tm}`, `${tm} Material`)}`, color: col });
-    }
     for (const e of ench) {
       const curse = /curse/.test(e.id);
       const lvl = e.level > 1 || !/^(minecraft:)?(mending|infinity|silk_touch|aqua_affinity|flame|multishot|channeling|binding_curse|vanishing_curse)$/.test(e.id)

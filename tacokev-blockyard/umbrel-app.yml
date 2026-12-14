@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.2.1"
+version: "1.2.2"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Java servers now show how much of their memory allowance the game is actually using, like hosting dashboards do. Restart Java servers after updating."
+releaseNotes: "Stops the \"Thread RCON Client started / shutting down\" lines filling Java server logs: Blockyard now keeps one connection open instead of reconnecting every few seconds."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

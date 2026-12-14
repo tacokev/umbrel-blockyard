@@ -404,7 +404,7 @@ function watchGeyserConfig(s) {
         if (changed) {
           // The server needs to finish starting before RCON answers.
           for (let j = 0; j < 60; j++) {
-            const out = await execIn(cname(s), ['rcon-cli', 'geyser', 'reload']).catch(() => '');
+            const out = await rconOrCli(s, 'geyser', 'reload').catch(() => '');
             if (out && !/connection refused|failed to connect/i.test(out)) break;
             await sleep(5000);
           }
@@ -513,10 +513,87 @@ function perfHeapUsed(b) {
 // version or fork words its join messages. Cached briefly because the panel
 // polls every few seconds.
 const listCache = new Map();
+// ---------------------------------------------------------------- RCON
+// One long-lived RCON connection per Java server, over the private network.
+// Running rcon-cli for every command opened a new connection each time,
+// which Paper logs as "Thread RCON Client ... started / shutting down".
+const net = require('net');
+const rconConns = new Map();
+async function rconPassword(s) {
+  const t = await fsp.readFile(path.join(serverDir(s), '.rcon-cli.env'), 'utf8');
+  const m = /password=(\S+)/.exec(t);
+  if (!m) throw new Error('RCON password not found');
+  return m[1];
+}
+function rconConnect(s, password) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect({ host: cname(s), port: 25575 });
+    const c = { sock, buf: Buffer.alloc(0), next: 1, waiting: new Map(), queue: Promise.resolve(), dead: false };
+    const fail = e => {
+      c.dead = true;
+      for (const w of c.waiting.values()) w.reject(e);
+      c.waiting.clear();
+      if (rconConns.get(s.id) === c) rconConns.delete(s.id);
+    };
+    const send = (id, type, body) => {
+      const b = Buffer.from(body, 'utf8');
+      const pkt = Buffer.alloc(14 + b.length);
+      pkt.writeInt32LE(10 + b.length, 0); pkt.writeInt32LE(id, 4); pkt.writeInt32LE(type, 8); b.copy(pkt, 12);
+      sock.write(pkt);
+    };
+    c.request = (type, body) => new Promise((res, rej) => {
+      const id = c.next++;
+      const timer = setTimeout(() => sock.destroy(new Error('RCON timed out')), 15000);
+      c.waiting.set(id, {
+        resolve: v => { clearTimeout(timer); c.waiting.delete(id); res(v); },
+        reject: e => { clearTimeout(timer); rej(e); },
+      });
+      send(id, type, body);
+    });
+    sock.setTimeout(15000, () => sock.destroy(new Error('RCON timed out')));
+    sock.on('data', d => {
+      c.buf = Buffer.concat([c.buf, d]);
+      while (c.buf.length >= 4 && c.buf.length >= 4 + c.buf.readInt32LE(0)) {
+        const len = c.buf.readInt32LE(0), id = c.buf.readInt32LE(4);
+        const body = c.buf.toString('utf8', 12, 4 + len - 2);
+        c.buf = c.buf.subarray(4 + len);
+        if (id === -1) return sock.destroy(new Error('RCON password rejected'));
+        const w = c.waiting.get(id);
+        if (w) w.resolve(body);
+      }
+    });
+    sock.on('error', fail);
+    sock.on('close', () => fail(new Error('RCON connection closed')));
+    sock.on('connect', () => {
+      sock.setTimeout(0);
+      const id = c.next++;
+      c.waiting.set(id, { resolve: () => { c.waiting.delete(id); resolve(c); }, reject });
+      send(id, 3, password);
+    });
+    sock.once('error', reject);
+  });
+}
+async function rcon(s, command) {
+  let c = rconConns.get(s.id);
+  if (!c || c.dead) {
+    c = rconConnect(s, await rconPassword(s));
+    rconConns.set(s.id, c);
+    try { c = await c; rconConns.set(s.id, c); } catch (e) { rconConns.delete(s.id); throw e; }
+  } else if (c.then) c = await c;
+  // One command at a time on a connection.
+  const run = c.queue.then(() => c.request(2, command));
+  c.queue = run.catch(() => {});
+  return run;
+}
+// Prefer the shared connection; fall back to rcon-cli inside the container.
+async function rconOrCli(s, ...args) {
+  try { return await rcon(s, args.join(' ')); } catch { return execIn(cname(s), ['rcon-cli', ...args]); }
+}
+
 async function javaListPlayers(s) {
   const hit = listCache.get(s.id);
   if (hit && Date.now() - hit.t < 2500) return hit.v;
-  const out = stripAnsi(await execIn(cname(s), ['rcon-cli', 'list'])).replace(/§./g, '');
+  const out = stripAnsi(await rcon(s, 'list')).replace(/§./g, '');
   // "There are 2 of a max of 20 players online: Steve, Alex"
   const m = /players online:?(.*)$/is.exec(out);
   if (!m) return null;
@@ -723,7 +800,7 @@ async function makeBackup(s, label) {
   const info = await inspect(cname(s));
   const running = info && info.State.Running;
   if (running) {
-    if (s.edition === 'java') { await execIn(cname(s), ['rcon-cli', 'save-off']).catch(() => {}); await execIn(cname(s), ['rcon-cli', 'save-all', 'flush']).catch(() => {}); await sleep(2000); }
+    if (s.edition === 'java') { await rconOrCli(s, 'save-off').catch(() => {}); await rconOrCli(s, 'save-all', 'flush').catch(() => {}); await sleep(2000); }
     else { await execIn(cname(s), ['send-command', 'save', 'hold']).catch(() => {}); await sleep(4000); }
   }
   try {
@@ -731,7 +808,7 @@ async function makeBackup(s, label) {
     await fsp.rename(path.join(backupDir(s), name + '.part'), path.join(backupDir(s), name));
   } finally {
     if (running) {
-      if (s.edition === 'java') await execIn(cname(s), ['rcon-cli', 'save-on']).catch(() => {});
+      if (s.edition === 'java') await rconOrCli(s, 'save-on').catch(() => {});
       else await execIn(cname(s), ['send-command', 'save', 'resume']).catch(() => {});
     }
   }
@@ -819,7 +896,7 @@ async function javaInventory(s, name) {
     if (online.some(n => n.toLowerCase() === name.toLowerCase())) {
       // Ask the server to write player data so the file is current.
       const before = await fsp.stat(file).then(st => st.mtimeMs, () => 0);
-      await execIn(cname(s), ['rcon-cli', 'save-all']).catch(() => {});
+      await rconOrCli(s, 'save-all').catch(() => {});
       for (let i = 0; i < 15; i++) {
         await sleep(200);
         if (await fsp.stat(file).then(st => st.mtimeMs, () => 0) !== before) break;
@@ -1413,7 +1490,7 @@ route('POST', '/api/servers/:id/command', async (req, res, p) => {
   const info = await inspect(cname(s));
   if (!info || !info.State.Running) throw httpErr(409, 'Server is not running');
   const output = s.edition === 'java'
-    ? await execIn(cname(s), ['rcon-cli', command])
+    ? await rconOrCli(s, command)
     : await execIn(cname(s), ['send-command', ...command.split(/\s+/)]);
   send(res, 200, { output });
 });
@@ -1432,7 +1509,7 @@ route('GET', '/api/servers/:id/console', async (req, res, p) => {
     pending += tty ? chunk.toString() : demux(chunk);
     const lines = pending.split(/\r?\n/);
     pending = lines.pop();
-    for (const l of lines) if (!/BLOCKYARD_(INV|LEFT|POS|CHUNK) /.test(l)) emit('line', stripAnsi(l).replace(/\r/g, ''));
+    for (const l of lines) if (!/BLOCKYARD_(INV|LEFT|POS|CHUNK) |Thread RCON Client .* (started|shutting down)/.test(l)) emit('line', stripAnsi(l).replace(/\r/g, ''));
   });
   const finish = () => { clearInterval(ping); if (pending) emit('line', stripAnsi(pending)); emit('end', {}); res.end(); };
   logs.on('end', finish);

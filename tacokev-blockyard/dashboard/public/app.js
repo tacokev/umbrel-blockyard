@@ -177,7 +177,7 @@ async function refreshStats(id) {
     const st = await api('GET', `servers/${id}/stats`);
     S.stats[id] = st;
     const h = S.history[id] || (S.history[id] = { cpu: [], mem: [] });
-    h.cpu.push(st.running ? st.cpu : 0); h.mem.push(st.running ? st.mem : 0);
+    h.cpu.push(st.running ? st.cpu : 0); h.mem.push(st.running ? (st.heap != null ? st.heap : st.mem) : 0);
     if (h.cpu.length > 40) { h.cpu.shift(); h.mem.shift(); }
     if (S.route.page === 'server' && S.route.id === id) { renderStats(); if (S.route.tab === 'players') renderOnlinePlayers(); }
   } catch (e) { console.warn(e); }
@@ -447,15 +447,18 @@ function renderStats() {
   const st = S.stats[s.id] || { running: false, cpu: 0, mem: 0, players: [], disk: 0 };
   const h = S.history[s.id] || { cpu: [], mem: [] };
   const cores = (S.system && S.system.cpus) || 1;
-  // Java uses memory beyond the game's heap (the setting) for itself, typically
-  // 15-30% more, so measure against heap + 30% rather than the heap alone.
-  const memMax = st.memLimit ? st.memLimit * 1.3 : (S.system ? S.system.mem.total : 1);
-  const memPct = st.mem / memMax * 100;
+  // Java servers report how much of their memory allowance the game is using
+  // (the heap). If that isn't available yet, fall back to the container's
+  // total, which also includes Java's own overhead (typically 15-30% more).
+  const heap = st.heap != null;
+  const memNow = heap ? st.heap : st.mem;
+  const memMax = st.memLimit ? (heap ? st.memLimit : st.memLimit * 1.3) : (S.system ? S.system.mem.total : 1);
+  const memPct = memNow / memMax * 100;
   el.innerHTML = `
     <div class="card mini-stat"><div class="row"><span>${ICON.cpu} CPU</span><b>${st.cpu.toFixed(1)}%</b></div>
       <div class="${meterClass(st.cpu)}"><i style="width:${Math.min(100, st.cpu)}%"></i></div>${spark(h.cpu, 100, '#4f8cff')}<div class="faint" style="font-size:12px">of ${cores} cores</div></div>
-    <div class="card mini-stat"><div class="row"><span>${ICON.mem} Memory</span><b>${fmtBytes(st.mem)}</b></div>
-      <div class="${meterClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>${spark(h.mem, memMax, '#3ddc84')}<div class="faint" style="font-size:12px">${st.memLimit ? `${fmtBytes(st.memLimit)} for the game, plus Java's own overhead` : 'in use'}</div></div>
+    <div class="card mini-stat"><div class="row"><span>${ICON.mem} Memory</span><b>${fmtBytes(memNow)}</b></div>
+      <div class="${meterClass(memPct)}"><i style="width:${Math.min(100, memPct)}%"></i></div>${spark(h.mem, memMax, '#3ddc84')}<div class="faint" style="font-size:12px">${st.memLimit ? (heap ? `of ${fmtBytes(st.memLimit)}` : `${fmtBytes(st.memLimit)} for the game, plus Java's own overhead`) : 'in use'}</div></div>
     <div class="card mini-stat"><div class="row"><span>${ICON.users} Players</span><b>${st.players.length} / ${s.settings.maxPlayers}</b></div>
       <div style="font-size:13px" class="muted">${st.players.length ? st.players.map(esc).join(', ') : 'Nobody online'}</div></div>
     <div class="card mini-stat"><div class="row"><span>${ICON.clock} Uptime</span><b>${st.running ? fmtUptime(st.startedAt) : '—'}</b></div>

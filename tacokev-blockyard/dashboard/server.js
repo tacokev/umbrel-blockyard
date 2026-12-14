@@ -268,6 +268,11 @@ function buildSpec(s) {
     env = {
       EULA: 'TRUE', TYPE: s.type, VERSION: s.version || 'LATEST', MEMORY: `${s.memory}M`, TZ,
       ENABLE_RCON: 'true', CREATE_CONSOLE_IN_PIPE: 'true', USE_AIKAR_FLAGS: 'true',
+      // Aikar's flags turn off Java's shared performance counters; turn them
+      // back on (JVM_OPTS comes after them) so the panel can read how much of
+      // the heap is in use. /tmp is in memory (see Tmpfs), which is what the
+      // flag was protecting against: stalls writing the file to a busy disk.
+      JVM_OPTS: '-XX:-PerfDisableSharedMem',
       MOTD: st.motd, MODE: st.gamemode, DIFFICULTY: st.difficulty, MAX_PLAYERS: st.maxPlayers,
       PVP: st.pvp, ONLINE_MODE: st.onlineMode, VIEW_DISTANCE: st.viewDistance, ALLOW_FLIGHT: st.allowFlight,
       HARDCORE: st.hardcore, SPAWN_PROTECTION: st.spawnProtection, ENABLE_WHITELIST: st.whitelist,
@@ -338,6 +343,7 @@ function buildSpec(s) {
       Binds: [`${HOST_DATA}/servers/${s.id}:/data`],
       PortBindings: bindings,
       RestartPolicy: { Name: s.autostart === false ? 'no' : 'unless-stopped' },
+      ...(s.edition === 'java' ? { Tmpfs: { '/tmp': 'rw,exec,nosuid,nodev' } } : {}),
       NetworkMode: NETWORK,
       LogConfig: { Type: 'json-file', Config: { 'max-size': '10m', 'max-file': '3' } },
     },
@@ -466,8 +472,42 @@ async function containerStats(s) {
   const ms = st.memory_stats || {};
   const cache = ms.stats ? (ms.stats.inactive_file || ms.stats.total_inactive_file || ms.stats.cache || 0) : 0;
   const v = { cpu: sysDelta > 0 ? Math.max(0, cpuDelta / sysDelta * 100) : 0, mem: Math.max(0, (ms.usage || 0) - cache) };
+  if (s.edition === 'java') v.heap = await javaHeapUsed(s).catch(() => null);
   statsCache.set(s.id, { t: Date.now(), v });
   return v;
+}
+// How much of the Java heap is in use, from the JVM's hsperfdata file
+// (/tmp/hsperfdata_<user>/<pid>), the same counters jstat reads. Only live
+// processes count; short-lived helper JVMs leave stale files behind.
+async function javaHeapUsed(s) {
+  const out = await execIn(cname(s), ['sh', '-c', 'for f in /tmp/hsperfdata_*/*; do [ -d "/proc/${f##*/}" ] && base64 -w0 "$f" && echo; done 2>/dev/null']);
+  let best = null;
+  for (const line of stripAnsi(out).split('\n')) {
+    const t = line.trim();
+    if (t.length < 100) continue;
+    const used = perfHeapUsed(Buffer.from(t, 'base64'));
+    if (used != null && (best == null || used > best)) best = used; // the game server is the big one
+  }
+  return best;
+}
+function perfHeapUsed(b) {
+  if (b.length < 32 || b.readUInt32BE(0) !== 0xcafec0c0 || !b[7]) return null; // magic, accessible
+  const le = b[4] === 1;
+  const u32 = o => le ? b.readUInt32LE(o) : b.readUInt32BE(o);
+  const i64 = o => Number(le ? b.readBigInt64LE(o) : b.readBigInt64BE(o));
+  let off = u32(24), total = 0, found = false;
+  for (let n = u32(28); n > 0 && off + 20 <= b.length; n--) {
+    const len = u32(off), nameOff = u32(off + 4), type = b[off + 12], dataOff = u32(off + 16);
+    if (!len) break;
+    const end = b.indexOf(0, off + nameOff);
+    const name = b.toString('latin1', off + nameOff, end);
+    if (type === 0x4a && /^sun\.gc\.generation\.\d+\.space\.\d+\.used$/.test(name) && off + dataOff + 8 <= b.length) {
+      total += i64(off + dataOff);
+      found = true;
+    }
+    off += len;
+  }
+  return found ? total : null;
 }
 // Java: ask the server with RCON "list", which doesn't depend on how a given
 // version or fork words its join messages. Cached briefly because the panel
@@ -1410,7 +1450,7 @@ route('GET', '/api/servers/:id/stats', async (req, res, p) => {
     cachedDirSize(s.id, serverDir(s)),
   ]);
   send(res, 200, {
-    running, cpu: stats ? stats.cpu : 0, mem: stats ? stats.mem : 0,
+    running, cpu: stats ? stats.cpu : 0, mem: stats ? stats.mem : 0, heap: stats && stats.heap != null ? stats.heap : null,
     memLimit: s.edition === 'java' ? s.memory * 1024 * 1024 : null,
     players, maxPlayers: s.settings.maxPlayers, disk,
     startedAt: running ? info.State.StartedAt : null,

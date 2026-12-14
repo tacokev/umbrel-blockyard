@@ -1258,16 +1258,82 @@ function openCreate() {
             <div class="ed-icon bedrock">B</div><b>Bedrock Edition</b><p>The official Bedrock server, for phones, tablets, Xbox, PlayStation, Switch and Windows players.</p>
             ${arm ? '<span class="tag badge badge-soft">Emulated on ARM</span>' : ''}</button>
         </div>
+        <button class="import-link" data-import>${ICON.box}<span><b>Import an existing world</b><span>Upload a zip of a Java world or a whole server folder, from your computer or another host.</span></span><span class="grow"></span>›</button>
         ${arm ? '<div class="notice info" style="margin:18px 0 0"><span class="grow">Your Umbrel has an ARM processor. The official Bedrock server only runs through an emulator here, which is slower. A Java server with crossplay gives Bedrock players a smoother game.</span></div>' : ''}
         </div>
         <div class="modal-foot"><span></span><button class="btn btn-primary" data-next>Continue</button></div>`;
       $$('[data-ed]', root).forEach(b => b.addEventListener('click', () => { w.edition = b.dataset.ed; draw(); }));
-      $('[data-next]', root).addEventListener('click', () => { w.step = 2; draw(); });
+      $('[data-next]', root).addEventListener('click', () => { w.imp = null; w.step = 2; draw(); });
+      $('[data-import]', root).addEventListener('click', () => { w.step = 'import'; draw(); });
+    } else if (w.step === 'import') {
+      root.innerHTML = `
+        <div class="modal-head"><div><h2>Import a world</h2><div class="steps"><span class="on">1 · Upload</span><span>›</span><span>2 · Configure</span></div></div><button class="icon-btn" data-x>${ICON.x}</button></div>
+        <div class="modal-body">
+          <label class="drop" id="drop">
+            <input type="file" id="impFile" accept=".zip,application/zip" hidden>
+            ${ICON.box}<b>Choose a .zip file</b><span class="faint">or drop it here. A world folder, a whole server folder, or a backup from another host all work. Blockyard finds the world inside.</span>
+          </label>
+          <div id="impProgress" hidden><div class="row" style="display:flex;justify-content:space-between;font-size:13px;margin:16px 0 6px"><span id="impLabel">Uploading…</span><span id="impPct"></span></div><div class="meter"><i id="impBar" style="width:0%"></i></div></div>
+          <div id="impList"></div>
+          <p class="faint" style="font-size:12px;margin:16px 0 0">Java worlds only for now. Bedrock players can still join an imported Java world with crossplay. The zip is stored on your Umbrel until the server is created.</p>
+        </div>
+        <div class="modal-foot"><button class="btn btn-ghost" data-back>Back</button><span></span></div>`;
+      $('[data-back]', root).addEventListener('click', () => { w.step = 1; draw(); });
+      const useImport = imp => {
+        w.imp = imp; w.edition = 'java'; w.type = 'PAPER'; w.version = 'LATEST'; w.crossplay = true;
+        w.name = w.name || (imp.id.replace(/-[0-9a-f]{6}$/, '').replace(/[-_]+/g, ' ').replace(/\bworld\b/i, '').trim() || imp.worldName);
+        if (imp.settings.gamemode) w.gamemode = imp.settings.gamemode;
+        if (imp.settings.difficulty) w.difficulty = imp.settings.difficulty;
+        w.step = 2; draw();
+      };
+      const list = async () => {
+        let items = [];
+        try { items = (await api('GET', 'imports')).filter(x => !x.error); } catch { /* none */ }
+        const el = $('#impList', root);
+        if (!el || !items.length) return;
+        el.innerHTML = `<div class="faint" style="font-size:12px;margin:18px 0 8px;text-transform:uppercase;letter-spacing:.06em">Already uploaded</div>` + items.map(x => `
+          <div class="store-row" style="border:1px solid var(--border);border-radius:9px;margin-bottom:8px"><span class="store-ph">${ICON.box}</span>
+            <div class="grow"><b>${esc(x.id)}</b><span class="faint">${x.edition === 'java' ? 'Java' : 'Bedrock'} world${x.version ? `, Minecraft ${esc(x.version)}` : ''} · ${fmtBytes(x.worldBytes)}</span></div>
+            <button class="btn btn-sm btn-ghost" data-del="${esc(x.id)}">Delete</button><button class="btn btn-sm btn-primary" data-use="${esc(x.id)}" ${x.edition === 'java' ? '' : 'disabled'}>Use</button></div>`).join('');
+        $$('[data-use]', el).forEach(b => b.addEventListener('click', () => useImport(items.find(x => x.id === b.dataset.use))));
+        $$('[data-del]', el).forEach(b => b.addEventListener('click', async () => { await api('DELETE', `imports/${b.dataset.del}`).catch(() => {}); el.innerHTML = ''; list(); }));
+      };
+      list();
+      const upload = file => {
+        if (!/\.zip$/i.test(file.name)) { toast('Choose a .zip file', 'err'); return; }
+        $('#drop', root).hidden = true;
+        $('#impProgress', root).hidden = false;
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', `api/imports?name=${encodeURIComponent(file.name)}`);
+        xhr.upload.onprogress = e => {
+          if (!e.lengthComputable) return;
+          const f = e.loaded / e.total;
+          $('#impBar', root).style.width = `${f * 100}%`;
+          $('#impPct', root).textContent = `${fmtBytes(e.loaded)} of ${fmtBytes(e.total)}`;
+          if (f >= 1) $('#impLabel', root).textContent = 'Checking the world…';
+        };
+        xhr.onload = () => {
+          let r = {};
+          try { r = JSON.parse(xhr.responseText); } catch { /* not json */ }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            if (r.edition !== 'java') { toast('That\'s a Bedrock world. Importing Bedrock worlds isn\'t supported yet.', 'err'); w.step = 'import'; draw(); return; }
+            useImport(r);
+          } else { toast(r.error || `Upload failed (HTTP ${xhr.status})`, 'err'); draw(); }
+        };
+        xhr.onerror = () => { toast('Upload failed. Check your connection and try again.', 'err'); draw(); };
+        xhr.send(file);
+      };
+      $('#impFile', root).addEventListener('change', e => { if (e.target.files[0]) upload(e.target.files[0]); });
+      const drop = $('#drop', root);
+      drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+      drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+      drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files[0]) upload(e.dataTransfer.files[0]); });
     } else {
       const java = w.edition === 'java';
       root.innerHTML = `
         <div class="modal-head"><div><h2>${java ? 'Java' : 'Bedrock'} server</h2>${stepper}</div><button class="icon-btn" data-x>${ICON.x}</button></div>
         <div class="modal-body">
+          ${w.imp ? `<div class="notice info" style="margin:0 0 18px"><span class="grow">Importing <b>${esc(w.imp.worldName)}</b>${w.imp.version ? ` from Minecraft ${esc(w.imp.version)}` : ''} (${fmtBytes(w.imp.worldBytes)})${w.imp.whitelisted ? `, with its whitelist of ${w.imp.whitelisted} players` : ''}${Object.keys(w.imp.settings).length ? ' and the settings from its server.properties' : ''}. The world is upgraded to the version you pick when the server first starts.</span></div>` : ''}
           <div class="form-grid">
             <div class="field full"><label>Server name</label><input class="input" id="wName" maxlength="40" placeholder="${java ? 'Survival World' : 'Bedrock World'}" value="${esc(w.name)}"></div>
             ${java ? `<div class="field full"><label>Software</label><div class="choice-grid three">${Object.entries(TYPES).map(([k, t]) => `
@@ -1282,7 +1348,7 @@ function openCreate() {
           </div>
           <p class="faint" style="font-size:12px;margin:18px 0 0">By creating a server you agree to the <a href="https://www.minecraft.net/eula" target="_blank" rel="noopener" style="text-decoration:underline">Minecraft EULA</a>. The first start downloads the server, which can take a few minutes.</p>
         </div>
-        <div class="modal-foot"><button class="btn btn-ghost" data-back>Back</button><button class="btn btn-primary" data-create>Create &amp; start</button></div>`;
+        <div class="modal-foot"><button class="btn btn-ghost" data-back>Back</button><button class="btn btn-primary" data-create>${w.imp ? 'Import &amp; start' : 'Create &amp; start'}</button></div>`;
       const sync = () => {
         w.name = $('#wName', root).value;
         w.version = $('#wVer', root).value;
@@ -1300,9 +1366,11 @@ function openCreate() {
       $('#wVer', root).addEventListener('change', () => { sync(); draw(); });
       const mem = $('#wMem', root);
       if (mem) mem.addEventListener('input', () => { mem.nextElementSibling.textContent = fmtMem(+mem.value); });
-      $('[data-back]', root).addEventListener('click', () => { sync(); w.step = 1; draw(); });
+      $('[data-back]', root).addEventListener('click', () => { sync(); w.step = w.imp ? 'import' : 1; draw(); });
       $('[data-create]', root).addEventListener('click', async e => {
         sync();
+        if (w.imp && w.imp.version && w.version !== 'LATEST' && !versionAtLeast(w.version, w.imp.version)
+          && !await confirmDialog(`Open this world in Minecraft ${w.version}?`, `It was last played in ${w.imp.version}. Opening a world in an older version can damage or reset parts of it.`, { ok: 'Use this version' })) return;
         e.target.disabled = true;
         e.target.innerHTML = '<span class="spinner"></span> Creating…';
         try {
@@ -1310,9 +1378,10 @@ function openCreate() {
             name: w.name, edition: w.edition, type: w.type, version: w.version || 'LATEST', memory: w.memory,
             crossplay: java && crossplayAllowed(w.type, w.version) && w.crossplay,
             settings: { gamemode: w.gamemode, difficulty: w.difficulty },
+            importId: w.imp ? w.imp.id : undefined,
           });
           m.close();
-          toast(`${s.name} created. Installing now…`);
+          toast(w.imp ? `${s.name} created. Importing the world now…` : `${s.name} created. Installing now…`);
           await refresh();
           location.hash = `#/s/${s.id}/console`;
         } catch (err) { toast(err.message, 'err'); e.target.disabled = false; e.target.textContent = 'Create & start'; }

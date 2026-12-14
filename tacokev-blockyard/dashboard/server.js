@@ -19,6 +19,7 @@ const SOCK = process.env.DOCKER_SOCK || '/var/run/docker.sock';
 const TZ = process.env.TZ || 'UTC';
 const PUBLIC = path.join(__dirname, 'public');
 const SERVERS_DIR = path.join(DATA, 'servers');
+const IMPORTS_DIR = path.join(DATA, 'imports'); // uploaded world zips waiting to become servers
 const BACKUPS_DIR = path.join(DATA, 'backups');
 const ASSETS_DIR = path.join(DATA, 'assets');
 const MAPS_DIR = path.join(DATA, 'maps');
@@ -1392,6 +1393,14 @@ route('GET', '/api/servers', async (req, res) => {
 
 route('POST', '/api/servers', async (req, res) => {
   const b = await readJson(req);
+  let imp = null;
+  if (b.importId) {
+    if (!/^[\w.\-]+$/.test(String(b.importId))) throw httpErr(400, 'Bad import');
+    imp = await analyzeImport(String(b.importId)).catch(() => { throw httpErr(404, 'That upload is gone. Upload the world again.'); });
+    if (imp.edition !== 'java') throw httpErr(400, 'Importing Bedrock worlds isn\'t supported yet. Java worlds can be imported, and Bedrock players can join them with crossplay.');
+    b.edition = 'java';
+    b.settings = Object.assign({}, imp.settings, b.settings || {});
+  }
   const edition = b.edition === 'bedrock' ? 'bedrock' : 'java';
   const name = String(b.name || '').trim().slice(0, 40) || (edition === 'java' ? 'Java Server' : 'Bedrock Server');
   const type = edition === 'java' ? (JAVA_TYPES.includes(b.type) ? b.type : 'PAPER') : 'BEDROCK';
@@ -1411,9 +1420,17 @@ route('POST', '/api/servers', async (req, res) => {
     createdAt: new Date().toISOString(),
   };
   if (edition === 'bedrock') s.udpPorts = allocUdpRange();
+  if (imp) s.importedFrom = { world: imp.worldName, version: imp.version, at: s.createdAt };
   store.servers.push(s);
   await saveStore();
-  runBusy(s, 'installing', 'Preparing…', () => startServer(s));
+  runBusy(s, 'installing', imp ? 'Importing world…' : 'Preparing…', async () => {
+    if (imp) {
+      await importWorld(s, imp.id, f => { const b2 = busy.get(s.id); if (b2) b2.message = `Importing world… ${Math.floor(f * 100)}%`; });
+      await fsp.rm(path.join(IMPORTS_DIR, `${imp.id}.zip`), { force: true });
+      const b2 = busy.get(s.id); if (b2) b2.message = 'Starting…';
+    }
+    await startServer(s);
+  });
   send(res, 201, await publicServer(s));
 });
 
@@ -1570,6 +1587,200 @@ route('DELETE', '/api/servers/:id/background', async (req, res, p) => {
   delete s.background;
   await saveStore();
   send(res, 200, await publicServer(s));
+});
+
+// ---------------------------------------------------------------- world import
+// A world arrives as a zip: just a world folder, a whole server folder, or an
+// export from another panel. Blockyard finds the world in it by its level.dat
+// and copies the world plus the server's player lists into a new server.
+async function readZipIndex(file) {
+  const fh = await fsp.open(file, 'r');
+  try {
+    const { size } = await fh.stat();
+    const tailLen = Math.min(size, 65557);
+    const tail = Buffer.alloc(tailLen);
+    await fh.read(tail, 0, tailLen, size - tailLen);
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) if (tail.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw httpErr(400, 'That file isn\'t a zip archive.');
+    let cdSize = tail.readUInt32LE(eocd + 12), cdOff = tail.readUInt32LE(eocd + 16);
+    if (cdOff === 0xffffffff || cdSize === 0xffffffff) { // ZIP64 (archives over 4 GB)
+      const loc = eocd - 20;
+      if (loc < 0 || tail.readUInt32LE(loc) !== 0x07064b50) throw httpErr(400, 'Unsupported zip archive.');
+      const z = Buffer.alloc(56);
+      await fh.read(z, 0, 56, Number(tail.readBigUInt64LE(loc + 8)));
+      cdSize = Number(z.readBigUInt64LE(40)); cdOff = Number(z.readBigUInt64LE(48));
+    }
+    const cd = Buffer.alloc(cdSize);
+    await fh.read(cd, 0, cdSize, cdOff);
+    const entries = [];
+    for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50;) {
+      const nameLen = cd.readUInt16LE(p + 28), extraLen = cd.readUInt16LE(p + 30), commentLen = cd.readUInt16LE(p + 32);
+      const e = {
+        name: cd.toString('utf8', p + 46, p + 46 + nameLen).replace(/\\/g, '/'),
+        method: cd.readUInt16LE(p + 10), csize: cd.readUInt32LE(p + 20), usize: cd.readUInt32LE(p + 24), offset: cd.readUInt32LE(p + 42),
+      };
+      // ZIP64 sizes and offsets live in extra field 0x0001, in this order.
+      for (let x = p + 46 + nameLen; x + 4 <= p + 46 + nameLen + extraLen;) {
+        const id = cd.readUInt16LE(x), len = cd.readUInt16LE(x + 2);
+        if (id === 1) {
+          let q = x + 4;
+          for (const k of ['usize', 'csize', 'offset']) if (e[k] === 0xffffffff && q + 8 <= x + 4 + len) { e[k] = Number(cd.readBigUInt64LE(q)); q += 8; }
+        }
+        x += 4 + len;
+      }
+      entries.push(e);
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return entries;
+  } finally { await fh.close(); }
+}
+async function readZipEntry(file, e) {
+  const fh = await fsp.open(file, 'r');
+  try {
+    const lh = Buffer.alloc(30);
+    await fh.read(lh, 0, 30, e.offset);
+    const data = Buffer.alloc(e.csize);
+    await fh.read(data, 0, e.csize, e.offset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28));
+    return e.method === 8 ? zlib.inflateRawSync(data) : data;
+  } finally { await fh.close(); }
+}
+async function extractZipEntry(file, e, dest) {
+  const fh = await fsp.open(file, 'r');
+  const lh = Buffer.alloc(30);
+  try { await fh.read(lh, 0, 30, e.offset); } finally { await fh.close(); }
+  const start = e.offset + 30 + lh.readUInt16LE(26) + lh.readUInt16LE(28);
+  await fsp.mkdir(path.dirname(dest), { recursive: true });
+  const src = e.csize ? fs.createReadStream(file, { start, end: start + e.csize - 1 }) : require('stream').Readable.from([]);
+  const steps = [src];
+  if (e.method === 8) steps.push(zlib.createInflateRaw());
+  else if (e.method !== 0) throw new Error(`Unsupported compression in ${e.name}`);
+  steps.push(fs.createWriteStream(dest));
+  await require('stream/promises').pipeline(...steps);
+}
+const ROOT_FILES = ['whitelist.json', 'ops.json', 'banned-players.json', 'banned-ips.json', 'usercache.json', 'server-icon.png'];
+const importCache = new Map();
+async function analyzeImport(id) {
+  const file = path.join(IMPORTS_DIR, `${id}.zip`);
+  const st = await fsp.stat(file);
+  const hit = importCache.get(id);
+  if (hit && hit.mtime === st.mtimeMs) return hit.v;
+  const entries = await readZipIndex(file);
+  // The world is the folder with a level.dat and the most files under it,
+  // ignoring trash folders and the separate Nether/End folders Paper makes.
+  const counts = new Map();
+  for (const e of entries) {
+    if (/(^|\/)\.trash\//.test(e.name) || !/(^|\/)level\.dat$/.test(e.name)) continue;
+    const dir = e.name.slice(0, -'level.dat'.length);
+    if (/_(nether|the_end)\/$/.test(dir)) continue;
+    counts.set(dir, entries.filter(x => x.name.startsWith(dir)).length);
+  }
+  if (!counts.size) throw httpErr(400, 'No Minecraft world found in that zip. It needs a world folder with a level.dat file in it.');
+  const worldDir = [...counts.entries()].sort((a, b) => b[1] - a[1])[0][0];
+  const has = sub => entries.some(x => x.name.startsWith(worldDir + sub));
+  const edition = has('db/') ? 'bedrock' : 'java';
+  const rootDir = worldDir.replace(/[^/]+\/$/, '');
+  const worldBase = worldDir.slice(rootDir.length, -1);
+  let version = null, worldName = worldBase || 'world';
+  try {
+    const lvl = parseNbt(zlib.gunzipSync(await readZipEntry(file, entries.find(x => x.name === worldDir + 'level.dat'))));
+    const d = lvl.Data || lvl[''] && lvl[''].Data || {};
+    if (d.Version && d.Version.Name) version = String(d.Version.Name);
+    if (d.LevelName) worldName = String(d.LevelName);
+  } catch { /* fine without */ }
+  let settings = {}, props = null;
+  const pe = worldDir && entries.find(x => x.name === rootDir + 'server.properties');
+  if (pe) {
+    props = {};
+    for (const line of (await readZipEntry(file, pe)).toString('utf8').split(/\r?\n/)) {
+      const m = /^\s*([^#!][^=]*?)\s*=\s*(.*)$/.exec(line);
+      if (m) props[m[1]] = m[2];
+    }
+    const b = v => v === 'true';
+    settings = {
+      motd: props.motd, gamemode: props.gamemode, difficulty: props.difficulty, maxPlayers: props['max-players'],
+      viewDistance: props['view-distance'], spawnProtection: props['spawn-protection'],
+      onlineMode: b(props['online-mode']), whitelist: b(props['white-list']), pvp: b(props.pvp),
+      allowFlight: b(props['allow-flight']), hardcore: b(props.hardcore),
+    };
+    for (const k of Object.keys(settings)) if (settings[k] === undefined || (typeof settings[k] === 'boolean' && props[{ onlineMode: 'online-mode', whitelist: 'white-list', pvp: 'pvp', allowFlight: 'allow-flight', hardcore: 'hardcore' }[k]] === undefined)) delete settings[k];
+  }
+  let whitelisted = 0;
+  const wl = entries.find(x => x.name === rootDir + 'whitelist.json');
+  if (wl) try { whitelisted = JSON.parse((await readZipEntry(file, wl)).toString('utf8')).length; } catch { /* ignore */ }
+  const extra = ['_nether', '_the_end'].filter(sfx => entries.some(x => x.name.startsWith(`${rootDir}${worldBase}${sfx}/`) && !/(^|\/)\.trash\//.test(x.name)));
+  const bytes = entries.filter(x => x.name.startsWith(worldDir) || extra.some(sfx => x.name.startsWith(`${rootDir}${worldBase}${sfx}/`))).reduce((n, x) => n + x.usize, 0);
+  const v = { id, size: st.size, edition, worldDir, rootDir, worldBase, extra, worldName, version, settings, whitelisted, worldBytes: bytes, uploadedAt: st.mtime.toISOString() };
+  importCache.set(id, { mtime: st.mtimeMs, v });
+  return v;
+}
+async function chownTree(dir) {
+  await fsp.chown(dir, 1000, 1000).catch(() => {});
+  for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) await chownTree(p); else await fsp.chown(p, 1000, 1000).catch(() => {});
+  }
+}
+async function importWorld(s, id, progress) {
+  const file = path.join(IMPORTS_DIR, `${id}.zip`);
+  const a = await analyzeImport(id);
+  const entries = await readZipIndex(file);
+  const dir = serverDir(s);
+  const jobs = [];
+  const map = (prefix, target) => {
+    for (const e of entries) {
+      if (!e.name.startsWith(prefix) || e.name.endsWith('/')) continue;
+      const rel = e.name.slice(prefix.length);
+      if (rel === 'session.lock' || /^level-?\d+\.dat$|^level\d+\.dat$/.test(rel)) continue; // locks and empty temp files
+      const dest = path.resolve(dir, target, rel);
+      if (!dest.startsWith(path.join(dir, target) + path.sep)) continue; // ignore paths that escape
+      jobs.push([e, dest]);
+    }
+  };
+  map(a.worldDir, 'world');
+  for (const sfx of a.extra) map(`${a.rootDir}${a.worldBase}${sfx}/`, `world${sfx}`);
+  for (const f of ROOT_FILES) {
+    const e = entries.find(x => x.name === a.rootDir + f);
+    if (e) jobs.push([e, path.join(dir, f)]);
+  }
+  const total = jobs.reduce((n, [e]) => n + e.usize, 0) || 1;
+  let done = 0;
+  for (const [e, dest] of jobs) {
+    await extractZipEntry(file, e, dest);
+    done += e.usize;
+    progress(done / total);
+  }
+  await chownTree(dir);
+}
+route('GET', '/api/imports', async (req, res) => {
+  await fsp.mkdir(IMPORTS_DIR, { recursive: true });
+  const out = [];
+  for (const f of await fsp.readdir(IMPORTS_DIR)) {
+    const m = /^(.+)\.zip$/.exec(f);
+    if (!m || f.endsWith('.part')) continue;
+    try { out.push(await analyzeImport(m[1])); } catch (e) { out.push({ id: m[1], error: e.message }); }
+  }
+  send(res, 200, out);
+});
+route('PUT', '/api/imports', async (req, res, p, url) => {
+  await fsp.mkdir(IMPORTS_DIR, { recursive: true });
+  const base = String(url.searchParams.get('name') || 'world').replace(/\.zip$/i, '').replace(/[^\w.\-]+/g, '-').slice(0, 40) || 'world';
+  const id = `${base}-${crypto.randomBytes(3).toString('hex')}`;
+  const tmp = path.join(IMPORTS_DIR, `${id}.zip.part`), file = path.join(IMPORTS_DIR, `${id}.zip`);
+  try {
+    await require('stream/promises').pipeline(req, fs.createWriteStream(tmp));
+    await fsp.rename(tmp, file);
+    const a = await analyzeImport(id);
+    send(res, 200, a);
+  } catch (e) {
+    await fsp.rm(tmp, { force: true }); await fsp.rm(file, { force: true });
+    throw e.status ? e : httpErr(400, `Upload failed: ${e.message}`);
+  }
+});
+route('DELETE', '/api/imports/:iid', async (req, res, p) => {
+  if (!/^[\w.\-]+$/.test(p.iid)) throw httpErr(400, 'Bad id');
+  await fsp.rm(path.join(IMPORTS_DIR, `${p.iid}.zip`), { force: true });
+  send(res, 200, { ok: true });
 });
 
 // ---------------------------------------------------------------- versions

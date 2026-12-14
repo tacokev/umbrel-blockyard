@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.2.2"
+version: "1.3.0"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -14,7 +14,7 @@ description: >-
   Features: one-click start, stop and restart; a live console with command
   input; CPU, memory, player and uptime stats; player management (whitelist,
   operators, kick, ban, and a view of each player's inventory); a full settings editor; a file manager with upload and
-  editing; one-click backups and restores; a store for one-click plugin, mod and datapack installs from Modrinth; and a live map of each world with players moving around (BlueMap's 3D map on Java servers).
+  editing; one-click backups, restores and world imports; a store for one-click plugin, mod and datapack installs from Modrinth; and a live map of each world with players moving around (BlueMap's 3D map on Java servers).
 
 
   Optional crossplay installs Geyser and Floodgate on Paper, Purpur or Fabric
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Stops the \"Thread RCON Client started / shutting down\" lines filling Java server logs: Blockyard now keeps one connection open instead of reconnecting every few seconds."
+releaseNotes: "Import an existing Java world: click Create server, then Import an existing world, and upload a zip of a world, a server folder or a backup from another host. Blockyard brings over the whitelist, operators and settings, and upgrades the world to the version you pick."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

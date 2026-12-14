@@ -27,6 +27,8 @@ Java and Bedrock server panel in the style of paid game-hosting dashboards.
 - Settings editor (game mode, difficulty, MOTD, PvP, view distance, seed,
   world type, ports, RAM and more), applied on restart.
 - File manager with upload, download and an in-browser text editor.
+- World import: upload a zip of a Java world or server folder, including
+  exports from other hosts.
 - Backups: create, download and restore. A safety backup is made before every
   restore.
 - Shows the LAN and Tailscale addresses players connect to.

@@ -240,6 +240,7 @@ textarea.input { height: auto; padding: 12px; font-family: var(--mono); font-siz
 .range-wrap output { font-family: var(--mono); font-weight: 600; min-width: 70px; text-align: right; }
 .settings-section { margin-bottom: 18px; }
 .settings-section .card-pad { padding: 22px; }
+.save-bar:not(.show) { display: none; }
 .save-bar { position: sticky; bottom: 16px; display: flex; justify-content: flex-end; gap: 10px; padding: 12px; margin-top: 8px; background: rgba(19, 26, 42, .92); backdrop-filter: blur(8px); border: 1px solid var(--border2); border-radius: 12px; }
 
 .table { width: 100%; border-collapse: collapse; }

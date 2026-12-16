@@ -1132,6 +1132,14 @@ function tabSettings() {
     form.elements.type.addEventListener('change', () => { form.elements.version.dataset.vtype = form.elements.type.value; fillVersions(form.elements.version); syncCross(); });
     syncCross();
   }
+  // Show the save bar only while something differs from what's saved.
+  const snap = () => JSON.stringify([...form.elements].filter(el => el.name && el.type !== 'file')
+    .map(el => [el.name, el.type === 'checkbox' ? el.checked : el.value]));
+  const saved = snap();
+  const bar = $('.save-bar', form);
+  const syncBar = () => bar.classList.toggle('show', snap() !== saved);
+  form.addEventListener('input', syncBar);
+  form.addEventListener('change', syncBar);
   $('#resetBtn').addEventListener('click', tabSettings);
   $('#delBtn').addEventListener('click', () => deleteServer(s));
   $('#bgFile').addEventListener('change', async e => {

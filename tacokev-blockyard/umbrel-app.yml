@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.6.3"
+version: "1.6.4"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Fix: a server that failed to start, for example after swapping ports with another server, could get stuck restarting with no internet connection. Blockyard now rebuilds the server's container on each start (your world is kept), and a port clash shows a clear message saying which port is taken."
+releaseNotes: "The Save changes bar in a server's Settings now only appears when you have changed something, and goes away once you save or discard."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

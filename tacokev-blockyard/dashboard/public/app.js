@@ -735,7 +735,11 @@ function shareMap(s) {
     } else if (on && st.state === 'error') {
       body = `<div class="notice err" style="margin:10px 0 0"><span class="grow">Couldn't share the map: ${esc(st.error || 'unknown error')}</span></div>`;
     } else if (on) {
-      body = `<p class="muted"><span class="spinner"></span> ${st.retrying ? 'Cloudflare is busy, trying again…' : 'Creating a link… this takes a few seconds (longer the first time).'}</p>`;
+      const msg = st.retrying ? 'Cloudflare is busy, trying again…'
+        : st.state === 'connecting' ? 'Connecting the link to Cloudflare…'
+        : 'Creating a link… this takes a few seconds (longer the first time).';
+      body = `<p class="muted"><span class="spinner"></span> ${msg}</p>`;
+      if (st.log) body += `<div class="notice warn" style="margin:10px 0 0;display:block">This is taking longer than usual. The tunnel's latest messages:<pre class="share-log">${esc(st.log)}</pre></div>`;
     }
     box.innerHTML = `
       <div class="toggle-row">
@@ -758,7 +762,7 @@ function shareMap(s) {
   };
   const poll = () => {
     if (MAP.timer) { clearInterval(MAP.timer); MAP.timer = null; }
-    if (st && st.on && st.state === 'starting') MAP.timer = setInterval(async () => { const r = await load(); if (!r || r.state !== 'starting') poll(); }, 2500);
+    if (st && st.on && ['starting', 'connecting'].includes(st.state)) MAP.timer = setInterval(async () => { const r = await load(); if (!r || !['starting', 'connecting'].includes(r.state)) poll(); }, 2500);
   };
   render();
   load().then(poll);

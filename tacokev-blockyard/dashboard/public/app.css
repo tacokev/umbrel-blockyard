@@ -397,6 +397,7 @@ h1 { font-size: 24px; font-weight: 700; }
 .share-box .spinner { width: 13px; height: 13px; }
 .share-link { display: flex; gap: 8px; margin-top: 10px; }
 .share-link .input { flex: 1; min-width: 0; font-family: var(--mono); }
+.share-log { margin: 8px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-all; font: 11.5px/1.5 var(--mono); color: var(--muted); }
 .map-players { display: flex; gap: 6px; flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; background: var(--bg2); border: 1px solid var(--border2); font-size: 12.5px; font-weight: 600; cursor: pointer; }
 .chip:hover { border-color: #3a4256; }

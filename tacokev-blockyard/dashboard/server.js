@@ -1317,6 +1317,9 @@ function proxyLivemap(s, rest, url, req, res) {
 // tunnel starts; we read the current one from the container's log.
 const SHARE_IMAGE = 'cloudflare/cloudflared:latest';
 const SHARE_PREFIX = 'blockyard-share-';
+const SHARE_METRICS = 2000;
+// Bump when the tunnel container's settings change, so running ones are rebuilt.
+const SHARE_REV = '2';
 const shareName = s => SHARE_PREFIX + s.id;
 const shareStarting = new Set(); // ids whose image is being pulled
 const shareErrors = new Map();
@@ -1326,10 +1329,14 @@ async function startShare(s) {
   await docker('DELETE', `/containers/${shareName(s)}?force=true`).catch(() => {});
   await docker('POST', `/containers/create?name=${shareName(s)}`, {
     Image: SHARE_IMAGE,
-    // The image's entrypoint is `cloudflared --no-autoupdate`.
-    Cmd: ['tunnel', '--url', `http://${cname(s)}:${BLUEMAP_PORT}`],
+    // The image's entrypoint is `cloudflared --no-autoupdate`. HTTP/2 over TCP
+    // and IPv4 avoid the UDP (QUIC) and IPv6 paths, which often fail from
+    // inside Docker on home networks. The metrics server reports the link and
+    // whether the tunnel is connected.
+    Cmd: ['tunnel', '--protocol', 'http2', '--edge-ip-version', '4', '--metrics', `0.0.0.0:${SHARE_METRICS}`,
+      '--url', `http://${cname(s)}:${BLUEMAP_PORT}`],
     Tty: true,
-    Labels: { 'blockyard.share': s.id },
+    Labels: { 'blockyard.share': s.id, 'blockyard.share-rev': SHARE_REV },
     HostConfig: {
       NetworkMode: NETWORK,
       RestartPolicy: { Name: 'unless-stopped' },
@@ -1341,6 +1348,15 @@ async function startShare(s) {
 async function stopShare(s) {
   await docker('DELETE', `/containers/${shareName(s)}?force=true`).catch(e => { if (e.status !== 404) throw e; });
 }
+function shareMetric(s, p) {
+  return new Promise(resolve => {
+    const req = http.get({ host: shareName(s), port: SHARE_METRICS, path: p, timeout: 3000 }, res => {
+      readAll(res).then(b => { try { resolve(JSON.parse(b.toString())); } catch { resolve(null); } }, () => resolve(null));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+}
 async function shareStatus(s) {
   if (!s.mapShare) return { on: false };
   if (shareStarting.has(s.id)) return { on: true, state: 'starting' };
@@ -1348,17 +1364,21 @@ async function shareStatus(s) {
   const info = await inspect(shareName(s));
   if (!info) return { on: true, state: 'error', error: 'The sharing container is missing. Turn sharing off and on again.' };
   if (!info.State.Running) return { on: true, state: 'starting' };
+  const startedAt = Date.parse(info.State.StartedAt) || Date.now();
+  const [qt, ready] = await Promise.all([shareMetric(s, '/quicktunnel'), shareMetric(s, '/ready')]);
+  let url = qt && qt.hostname ? `https://${qt.hostname}` : null;
+  const connected = !!(ready && ready.readyConnections > 0);
   // Only this run's log: an older address stops working once the tunnel restarts.
-  const since = Math.floor(Date.parse(info.State.StartedAt) / 1000) || 0;
-  const res = await dockerRaw('GET', `/containers/${shareName(s)}/logs?stdout=1&stderr=1&since=${since}&tail=300`);
+  const res = await dockerRaw('GET', `/containers/${shareName(s)}/logs?stdout=1&stderr=1&since=${Math.floor(startedAt / 1000)}&tail=300`);
   const text = stripAnsi((await readAll(res)).toString());
-  const urls = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/g) || [];
-  const url = urls.filter(u => !/\/\/api\./.test(u)).pop();
-  if (url) return { on: true, state: 'ready', url };
-  if (/failed to (request|unmarshal) quick tunnel|429 Too Many Requests/i.test(text)) {
-    return { on: true, state: 'starting', retrying: true }; // it restarts and tries again
-  }
-  return { on: true, state: 'starting' };
+  if (!url) url = (text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/g) || []).filter(u => !/\/\/api\./.test(u)).pop() || null;
+  if (url && connected) return { on: true, state: 'ready', url };
+  const waited = Math.round((Date.now() - startedAt) / 1000);
+  const out = { on: true, state: url ? 'connecting' : 'starting', waited, restarts: info.RestartCount || 0 };
+  if (/failed to (request|unmarshal) quick tunnel|429 Too Many Requests/i.test(text)) out.retrying = true;
+  // After a while, show the end of the tunnel's log so the problem can be seen.
+  if (waited > 40) out.log = text.split(/\r?\n/).filter(l => l.trim()).slice(-12).join('\n');
+  return out;
 }
 
 // ---------------------------------------------------------------- files
@@ -2206,7 +2226,7 @@ async function main() {
   for (const s of store.servers) {
     if (!s.mapShare) continue;
     inspect(shareName(s)).then(info => {
-      if (info) return;
+      if (info && info.Config.Labels && info.Config.Labels['blockyard.share-rev'] === SHARE_REV) return;
       shareStarting.add(s.id);
       return startShare(s).catch(e => shareErrors.set(s.id, e.message)).finally(() => shareStarting.delete(s.id));
     }).catch(() => {});

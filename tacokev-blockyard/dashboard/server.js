@@ -11,6 +11,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const os = require('os');
+const dns = require('dns');
 
 const PORT = +process.env.PORT || 3000;
 const DATA = process.env.DATA_DIR || '/data';
@@ -1323,6 +1324,19 @@ const SHARE_REV = '2';
 const shareName = s => SHARE_PREFIX + s.id;
 const shareStarting = new Set(); // ids whose image is being pulled
 const shareErrors = new Map();
+// A new trycloudflare.com name takes a little while to appear in public DNS.
+// Anyone who opens the link before that is told it doesn't exist, and their
+// device remembers that for minutes, so the link is only shown once it resolves.
+const publicDns = new dns.promises.Resolver({ timeout: 3000, tries: 1 });
+publicDns.setServers(['1.1.1.1', '8.8.8.8']);
+const resolvedLinks = new Set();
+async function linkResolves(url) {
+  if (resolvedLinks.has(url)) return true;
+  try {
+    if ((await publicDns.resolve4(new URL(url).hostname)).length) { resolvedLinks.add(url); return true; }
+  } catch { /* not published yet */ }
+  return false;
+}
 async function startShare(s) {
   try { await docker('GET', `/images/${SHARE_IMAGE}/json`); } catch (e) { if (e.status !== 404) throw e; await pullImage(SHARE_IMAGE); }
   await networkReady;
@@ -1372,9 +1386,9 @@ async function shareStatus(s) {
   const res = await dockerRaw('GET', `/containers/${shareName(s)}/logs?stdout=1&stderr=1&since=${Math.floor(startedAt / 1000)}&tail=300`);
   const text = stripAnsi((await readAll(res)).toString());
   if (!url) url = (text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/g) || []).filter(u => !/\/\/api\./.test(u)).pop() || null;
-  if (url && connected) return { on: true, state: 'ready', url };
+  if (url && connected && await linkResolves(url)) return { on: true, state: 'ready', url };
   const waited = Math.round((Date.now() - startedAt) / 1000);
-  const out = { on: true, state: url ? 'connecting' : 'starting', waited, restarts: info.RestartCount || 0 };
+  const out = { on: true, state: url ? 'connecting' : 'starting', waited, restarts: info.RestartCount || 0, publishing: !!(url && connected) };
   if (/failed to (request|unmarshal) quick tunnel|429 Too Many Requests/i.test(text)) out.retrying = true;
   // After a while, show the end of the tunnel's log so the problem can be seen.
   if (waited > 40) out.log = text.split(/\r?\n/).filter(l => l.trim()).slice(-12).join('\n');

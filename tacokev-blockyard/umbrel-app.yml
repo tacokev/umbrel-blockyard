@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.6.1"
+version: "1.6.2"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Map sharing fix: the Cloudflare link now connects over TCP and IPv4, which works on more home networks, and the panel waits until the link really works before showing it. If it can't connect, the Live map tab shows why."
+releaseNotes: "Map sharing: the link now appears only once it really works, so friends don't get a site not found error from opening it too early. The Live map tab also keeps checking the link and shows the new one if the tunnel restarts."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

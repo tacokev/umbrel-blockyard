@@ -736,6 +736,7 @@ function shareMap(s) {
       body = `<div class="notice err" style="margin:10px 0 0"><span class="grow">Couldn't share the map: ${esc(st.error || 'unknown error')}</span></div>`;
     } else if (on) {
       const msg = st.retrying ? 'Cloudflare is busy, trying again…'
+        : st.publishing ? 'Almost ready: waiting for the new link to go live…'
         : st.state === 'connecting' ? 'Connecting the link to Cloudflare…'
         : 'Creating a link… this takes a few seconds (longer the first time).';
       body = `<p class="muted"><span class="spinner"></span> ${msg}</p>`;
@@ -755,14 +756,24 @@ function shareMap(s) {
     const c = $('#shareCopy');
     if (c) c.addEventListener('click', () => copy(st.url));
   };
+  const key = x => x ? [x.on, x.state, x.url, x.retrying, x.publishing, x.log, x.error].join('|') : '';
   const load = async () => {
+    const before = key(st);
     try { st = await api('GET', `servers/${s.id}/share`); } catch { /* keep the last state */ }
-    if (!busy) render();
+    // Re-draw only on a change, so a check doesn't disturb selecting the link.
+    if (!busy && key(st) !== before) render();
     return st;
   };
+  // Check often while the link is being made, and now and then once it's up,
+  // in case the tunnel restarted and Cloudflare gave it a new address.
   const poll = () => {
     if (MAP.timer) { clearInterval(MAP.timer); MAP.timer = null; }
-    if (st && st.on && ['starting', 'connecting'].includes(st.state)) MAP.timer = setInterval(async () => { const r = await load(); if (!r || !['starting', 'connecting'].includes(r.state)) poll(); }, 2500);
+    if (!st || !st.on) return;
+    const waiting = ['starting', 'connecting'].includes(st.state);
+    MAP.timer = setInterval(async () => {
+      const r = await load();
+      if (!r || ['starting', 'connecting'].includes(r.state) !== waiting || !r.on) poll();
+    }, waiting ? 2500 : 15000);
   };
   render();
   load().then(poll);

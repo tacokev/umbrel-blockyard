@@ -717,6 +717,52 @@ function stopMap() {
   if (MAP.timer) { clearInterval(MAP.timer); MAP.timer = null; }
   if (MAP.ro) { MAP.ro.disconnect(); MAP.ro = null; }
 }
+// "Share with friends": a public Cloudflare link to this server's BlueMap.
+function shareMap(s) {
+  const box = $('#shareBox');
+  let st = null, busy = false;
+  const render = () => {
+    if (!box.isConnected) return stopMap();
+    const on = !!(st && st.on);
+    let body = '';
+    if (on && st.state === 'ready') {
+      body = `<div class="share-link">
+          <input class="input input-sm" readonly value="${esc(st.url)}" id="shareUrl">
+          <button class="btn btn-sm btn-primary" id="shareCopy">Copy link</button>
+          <a class="btn btn-sm" href="${esc(st.url)}" target="_blank" rel="noopener">Open</a>
+        </div>
+        <p class="faint">Anyone with this link can look at the map. Nothing else in Blockyard is shared. The link changes if the Umbrel restarts or you turn sharing off and on${s.running ? '' : '. The map only loads while the server is running'}.</p>`;
+    } else if (on && st.state === 'error') {
+      body = `<div class="notice err" style="margin:10px 0 0"><span class="grow">Couldn't share the map: ${esc(st.error || 'unknown error')}</span></div>`;
+    } else if (on) {
+      body = `<p class="muted"><span class="spinner"></span> ${st.retrying ? 'Cloudflare is busy, trying again…' : 'Creating a link… this takes a few seconds (longer the first time).'}</p>`;
+    }
+    box.innerHTML = `
+      <div class="toggle-row">
+        <div><b>Share with friends</b><span>Get a public link to this live map that works from anywhere, with no router setup. Powered by a free Cloudflare tunnel.</span></div>
+        <label class="switch"><input type="checkbox" id="shareOn" ${on ? 'checked' : ''} ${busy || !st ? 'disabled' : ''}><i></i></label>
+      </div>${body}`;
+    $('#shareOn').addEventListener('change', async e => {
+      busy = true; render();
+      try { st = await api('POST', `servers/${s.id}/share`, { on: e.target.checked }); if (!st.on) toast('Map sharing turned off'); }
+      catch (err) { toast(err.message, 'err'); }
+      busy = false; render(); poll();
+    });
+    const c = $('#shareCopy');
+    if (c) c.addEventListener('click', () => copy(st.url));
+  };
+  const load = async () => {
+    try { st = await api('GET', `servers/${s.id}/share`); } catch { /* keep the last state */ }
+    if (!busy) render();
+    return st;
+  };
+  const poll = () => {
+    if (MAP.timer) { clearInterval(MAP.timer); MAP.timer = null; }
+    if (st && st.on && st.state === 'starting') MAP.timer = setInterval(async () => { const r = await load(); if (!r || r.state !== 'starting') poll(); }, 2500);
+  };
+  render();
+  load().then(poll);
+}
 function tabMap() {
   const s = server(S.route.id);
   const java = s.edition === 'java';
@@ -743,7 +789,9 @@ function tabMap() {
         <div class="map-wrap">${s.running ? `<iframe src="api/servers/${s.id}/livemap/" title="Live map" allow="fullscreen"></iframe>` : '<div class="map-empty">Start the server to see the live map.</div>'}</div>
       </div>
       ${s.needsRestart ? '<div class="notice warn" style="margin-top:16px"><span class="grow">Restart the server to finish installing the live map.</span></div>' : ''}
-      <p class="faint" style="font-size:12px;margin:10px 2px 0">Drag to look around, scroll to zoom. Use the menu in the map to switch between the Overworld, Nether and End, or to a flat top-down view. BlueMap only maps versions it supports; if the map doesn't appear, the Console says why.</p>`;
+      <p class="faint" style="font-size:12px;margin:10px 2px 0">Drag to look around, scroll to zoom. Use the menu in the map to switch between the Overworld, Nether and End, or to a flat top-down view. BlueMap only maps versions it supports; if the map doesn't appear, the Console says why.</p>
+      <div class="share-box" id="shareBox"></div>`;
+    shareMap(s);
     return;
   }
   // Bedrock: drawn here from what the Blockyard add-on reports.

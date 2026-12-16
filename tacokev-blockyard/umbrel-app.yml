@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.5.0"
+version: "1.6.0"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -14,7 +14,7 @@ description: >-
   Features: one-click start, stop and restart; a live console with command
   input; CPU, memory, player and uptime stats; player management (whitelist,
   operators, kick, ban, and a view of each player's inventory); a full settings editor; a file manager with upload and
-  editing; one-click backups, restores and world imports; a store for one-click plugin, mod and datapack installs from Modrinth; and a live map of each world with players moving around (BlueMap's 3D map on Java servers).
+  editing; one-click backups, restores and world imports; a store for one-click plugin, mod and datapack installs from Modrinth; and a live map of each world with players moving around (BlueMap's 3D map on Java servers, which you can share with friends through a public link).
 
 
   Optional crossplay installs Geyser and Floodgate on Paper, Purpur or Fabric
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "Server icons: Java servers now show the Blockyard logo in players' multiplayer list, and you can pick your own picture under Settings, Appearance. Blockyard crops and resizes it for you. An icon that came with an imported world is kept."
+releaseNotes: "Share your live map: on a Java server's Live map tab, turn on Share with friends to get a public link that works from anywhere, with no router setup. It uses a free Cloudflare tunnel and only shows the map, nothing else from Blockyard. The link changes when the Umbrel restarts."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

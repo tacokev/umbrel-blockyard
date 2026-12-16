@@ -1309,6 +1309,58 @@ function proxyLivemap(s, rest, url, req, res) {
   preq.end();
 }
 
+// ---------------------------------------------------------------- map sharing
+// "Share map" runs a Cloudflare quick tunnel (no account needed) in its own
+// container on the Blockyard network. It points straight at BlueMap's web
+// server, so the public link shows the map and nothing else from the panel.
+// Cloudflare picks a new random trycloudflare.com address each time the
+// tunnel starts; we read the current one from the container's log.
+const SHARE_IMAGE = 'cloudflare/cloudflared:latest';
+const SHARE_PREFIX = 'blockyard-share-';
+const shareName = s => SHARE_PREFIX + s.id;
+const shareStarting = new Set(); // ids whose image is being pulled
+const shareErrors = new Map();
+async function startShare(s) {
+  try { await docker('GET', `/images/${SHARE_IMAGE}/json`); } catch (e) { if (e.status !== 404) throw e; await pullImage(SHARE_IMAGE); }
+  await networkReady;
+  await docker('DELETE', `/containers/${shareName(s)}?force=true`).catch(() => {});
+  await docker('POST', `/containers/create?name=${shareName(s)}`, {
+    Image: SHARE_IMAGE,
+    // The image's entrypoint is `cloudflared --no-autoupdate`.
+    Cmd: ['tunnel', '--url', `http://${cname(s)}:${BLUEMAP_PORT}`],
+    Tty: true,
+    Labels: { 'blockyard.share': s.id },
+    HostConfig: {
+      NetworkMode: NETWORK,
+      RestartPolicy: { Name: 'unless-stopped' },
+      LogConfig: { Type: 'json-file', Config: { 'max-size': '1m', 'max-file': '1' } },
+    },
+  });
+  await docker('POST', `/containers/${shareName(s)}/start`);
+}
+async function stopShare(s) {
+  await docker('DELETE', `/containers/${shareName(s)}?force=true`).catch(e => { if (e.status !== 404) throw e; });
+}
+async function shareStatus(s) {
+  if (!s.mapShare) return { on: false };
+  if (shareStarting.has(s.id)) return { on: true, state: 'starting' };
+  if (shareErrors.has(s.id)) return { on: true, state: 'error', error: shareErrors.get(s.id) };
+  const info = await inspect(shareName(s));
+  if (!info) return { on: true, state: 'error', error: 'The sharing container is missing. Turn sharing off and on again.' };
+  if (!info.State.Running) return { on: true, state: 'starting' };
+  // Only this run's log: an older address stops working once the tunnel restarts.
+  const since = Math.floor(Date.parse(info.State.StartedAt) / 1000) || 0;
+  const res = await dockerRaw('GET', `/containers/${shareName(s)}/logs?stdout=1&stderr=1&since=${since}&tail=300`);
+  const text = stripAnsi((await readAll(res)).toString());
+  const urls = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/g) || [];
+  const url = urls.filter(u => !/\/\/api\./.test(u)).pop();
+  if (url) return { on: true, state: 'ready', url };
+  if (/failed to (request|unmarshal) quick tunnel|429 Too Many Requests/i.test(text)) {
+    return { on: true, state: 'starting', retrying: true }; // it restarts and tries again
+  }
+  return { on: true, state: 'starting' };
+}
+
 // ---------------------------------------------------------------- files
 function safePath(s, rel) {
   const root = serverDir(s);
@@ -1441,6 +1493,7 @@ route('PATCH', '/api/servers/:id', async (req, res, p) => {
   if ('type' in b && s.edition === 'java' && JAVA_TYPES.includes(b.type)) s.type = b.type;
   if ('autostart' in b) s.autostart = !!b.autostart;
   if ('livemap' in b) s.livemap = !!b.livemap;
+  if (s.livemap === false && s.mapShare) { s.mapShare = false; shareErrors.delete(s.id); await stopShare(s).catch(() => {}); }
   const used = usedPorts(s.id);
   if ('port' in b) {
     const port = parseInt(b.port, 10);
@@ -1468,6 +1521,7 @@ route('DELETE', '/api/servers/:id', async (req, res, p, url) => {
   const s = getServer(p.id);
   if (busy.has(s.id)) throw httpErr(409, 'Server is busy');
   await docker('DELETE', `/containers/${cname(s)}?force=true`).catch(e => { if (e.status !== 404) throw e; });
+  await stopShare(s).catch(() => {});
   if (url.searchParams.get('files') === '1') {
     await fsp.rm(serverDir(s), { recursive: true, force: true });
     await fsp.rm(backupDir(s), { recursive: true, force: true });
@@ -2009,6 +2063,23 @@ route('GET', '/api/servers/:id/map', async (req, res, p, url) => {
   send(res, 200, { kind, now: Date.now(), chunks, players: fresh ? t.players : [], iconsReady: icons.status === 'ready', total: Object.keys(t.chunks).length });
 });
 
+route('GET', '/api/servers/:id/share', async (req, res, p) => send(res, 200, await shareStatus(getServer(p.id))));
+route('POST', '/api/servers/:id/share', async (req, res, p) => {
+  const s = getServer(p.id);
+  const on = !!(await readJson(req)).on;
+  if (on && mapKind(s) !== 'bluemap') throw httpErr(400, 'Only the BlueMap live map on Java servers can be shared');
+  shareErrors.delete(s.id);
+  s.mapShare = on;
+  await saveStore();
+  if (!on) { await stopShare(s); return send(res, 200, { on: false }); }
+  if (!shareStarting.has(s.id)) {
+    shareStarting.add(s.id);
+    startShare(s).catch(e => { console.error(`[${s.id}] could not share the map:`, e.message); shareErrors.set(s.id, e.message); })
+      .finally(() => shareStarting.delete(s.id));
+  }
+  send(res, 202, { on: true, state: 'starting' });
+});
+
 route('GET', '/api/servers/:id/players/:name/inventory', async (req, res, p) => {
   const s = getServer(p.id);
   const name = p.name.trim();
@@ -2131,6 +2202,15 @@ async function main() {
   hostCpu().catch(() => {});
   hostAddrsReady = detectHostAddrs();
   networkReady = ensureNetwork().catch(e => console.error('Could not set up the Blockyard network:', e.message));
+  // Shared maps restart by themselves (unless-stopped); bring back any whose container is gone.
+  for (const s of store.servers) {
+    if (!s.mapShare) continue;
+    inspect(shareName(s)).then(info => {
+      if (info) return;
+      shareStarting.add(s.id);
+      return startShare(s).catch(e => shareErrors.set(s.id, e.message)).finally(() => shareStarting.delete(s.id));
+    }).catch(() => {});
+  }
   setInterval(() => {
     for (const s of store.servers) if (s.edition === 'bedrock') runTracker(s).catch(() => {});
     saveMaps().catch(e => console.error('Saving maps failed:', e.message));

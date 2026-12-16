@@ -295,10 +295,10 @@ function buildSpec(s) {
       }
       // Geyser uses NetherNet: Bedrock players handshake over TCP on the Bedrock
       // port, then play over UDP on the same port number. Geyser tells them which
-      // address to use, which inside Docker must be set to the Umbrel's LAN
-      // address. Geyser reads these GEYSER_* variables as config overrides.
+      // address to use; inside Docker it can't see the Umbrel's addresses, so
+      // patchGeyserConfig writes them (public and LAN) into Geyser's config.yml.
+      // A GEYSER_* variable would override that list, so only the port is set here.
       env.GEYSER_BEDROCK_PORT = s.bedrockPort;
-      if (hostAddrs.lan) env.GEYSER_BEDROCK_SIGNALING_ADVERTISE_ADDRESSES = hostAddrs.lan;
       for (const proto of ['tcp', 'udp']) {
         ports[`${s.bedrockPort}/${proto}`] = {};
         bindings[`${s.bedrockPort}/${proto}`] = [{ HostPort: String(s.bedrockPort) }];
@@ -384,14 +384,26 @@ async function ensureContainer(s) {
 // Geyser's config is generated on its first start with port 19132. Point it at
 // this server's crossplay port, now if the config exists, or once it appears.
 const GEYSER_CONFIGS = ['plugins/Geyser-Spigot/config.yml', 'config/Geyser-Fabric/config.yml'];
-async function patchGeyserPort(s) {
+// The addresses Geyser tells Bedrock players to use: the home's public address
+// for players outside, and the Umbrel's LAN address for players at home.
+function geyserAdvertise(s) {
+  return [hostAddrs.public, hostAddrs.lan].filter(Boolean).map(a => `${a}:${s.bedrockPort}`);
+}
+async function patchGeyserConfig(s) {
   let found = false, changed = false;
+  const adv = geyserAdvertise(s);
   for (const rel of GEYSER_CONFIGS) {
     const file = path.join(serverDir(s), rel);
     let text;
     try { text = await fsp.readFile(file, 'utf8'); } catch { continue; }
     found = true;
-    const next = text.replace(/(^bedrock:[ \t]*\r?\n(?:(?:[ \t]+.*|[ \t]*)\r?\n)*?[ \t]+port:[ \t]*)\d+/m, `$1${s.bedrockPort}`);
+    let next = text.replace(/(^bedrock:[ \t]*\r?\n(?:(?:[ \t]+.*|[ \t]*)\r?\n)*?[ \t]+port:[ \t]*)\d+/m, `$1${s.bedrockPort}`);
+    // advertise-addresses sits under bedrock.signaling (or signaling.builtin in
+    // older builds); replace its value and any list items below it.
+    if (adv.length) {
+      next = next.replace(/^([ \t]+)advertise-addresses:[^\r\n]*\r?\n(?:\1[ \t]*-[^\r\n]*\r?\n)*/m,
+        (m, ind) => `${ind}advertise-addresses: [${adv.map(a => `"${a}"`).join(', ')}]\n`);
+    }
     if (next !== text) { await fsp.writeFile(file, next); changed = true; }
   }
   return { found, changed };
@@ -406,7 +418,7 @@ function watchGeyserConfig(s) {
         await sleep(5000);
         const info = await inspect(cname(s));
         if (!info || !info.State.Running) return;
-        const { found, changed } = await patchGeyserPort(s);
+        const { found, changed } = await patchGeyserConfig(s);
         if (!found) continue;
         if (changed) {
           // The server needs to finish starting before RCON answers.
@@ -415,7 +427,7 @@ function watchGeyserConfig(s) {
             if (out && !/connection refused|failed to connect/i.test(out)) break;
             await sleep(5000);
           }
-          console.log(`[${s.id}] Geyser set to listen on UDP ${s.bedrockPort}`);
+          console.log(`[${s.id}] Geyser set to port ${s.bedrockPort} (TCP + UDP), advertised as ${geyserAdvertise(s).join(', ') || 'default'}`);
         }
         return;
       }
@@ -430,7 +442,7 @@ async function startServer(s) {
     await ensureBedrockPack(s).catch(e => console.error(`[${s.id}] could not install inventory add-on:`, e.message));
   }
   const crossplay = s.edition === 'java' && s.crossplay && s.bedrockPort;
-  if (crossplay) await patchGeyserPort(s).catch(() => {});
+  if (crossplay) await patchGeyserConfig(s).catch(() => {});
   if (mapKind(s) === 'bluemap') await ensureBlueMapConfig(s).catch(e => console.error(`[${s.id}] could not prepare BlueMap:`, e.message));
   if (s.edition === 'java') await ensureServerIcon(s).catch(e => console.error(`[${s.id}] could not set the server icon:`, e.message));
   const info = await ensureContainer(s);
@@ -677,7 +689,22 @@ async function hostMem() {
 
 // The panel runs on a bridge network, so ask a throwaway host-network container
 // for the Umbrel's real LAN and Tailscale addresses (to show players).
-const hostAddrs = { lan: null, tailscale: null };
+const hostAddrs = { lan: null, tailscale: null, public: null };
+// The home's public IPv4 address, as Cloudflare sees it. Checked at start and
+// every 30 minutes, since home connections get a new one now and then.
+function detectPublicIp() {
+  return new Promise(resolve => {
+    const req = https.get('https://1.1.1.1/cdn-cgi/trace', { timeout: 5000 }, res => {
+      readAll(res).then(b => {
+        const ip = (/^ip=(\d{1,3}(?:\.\d{1,3}){3})$/m.exec(b.toString()) || [])[1] || null;
+        if (ip) hostAddrs.public = ip;
+        resolve(ip);
+      }, () => resolve(null));
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+  });
+}
 let hostAddrsReady = Promise.resolve();
 async function detectHostAddrs() {
   const name = PREFIX + 'netprobe';
@@ -2249,7 +2276,20 @@ async function main() {
   const migrated = migrateLegacyPorts();
   if (ensureUdpRanges() || migrated) await saveStore();
   hostCpu().catch(() => {});
-  hostAddrsReady = detectHostAddrs();
+  hostAddrsReady = Promise.all([detectHostAddrs(), detectPublicIp()]);
+  // If the public address changes, tell Geyser on running crossplay servers.
+  setInterval(async () => {
+    const before = hostAddrs.public;
+    if (!(await detectPublicIp()) || hostAddrs.public === before) return;
+    console.log(`Public address is now ${hostAddrs.public}`);
+    for (const s of store.servers) {
+      if (!(s.edition === 'java' && s.crossplay && s.bedrockPort)) continue;
+      const info = await inspect(cname(s)).catch(() => null);
+      if (!info || !info.State.Running) continue;
+      const { changed } = await patchGeyserConfig(s).catch(() => ({}));
+      if (changed) await rconOrCli(s, 'geyser', 'reload').catch(() => {});
+    }
+  }, 30 * 60 * 1000);
   networkReady = ensureNetwork().catch(e => console.error('Could not set up the Blockyard network:', e.message));
   // Shared maps restart by themselves (unless-stopped); bring back any whose container is gone.
   for (const s of store.servers) {

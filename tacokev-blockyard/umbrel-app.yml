@@ -2,7 +2,7 @@ manifestVersion: 1
 id: tacokev-blockyard
 category: gaming
 name: Blockyard
-version: "1.6.4"
+version: "1.6.5"
 tagline: Host Minecraft Java and Bedrock servers from a game-hosting style dashboard
 icon: https://raw.githubusercontent.com/tacokev/umbrel-blockyard/main/tacokev-blockyard/icon.svg
 description: >-
@@ -43,6 +43,6 @@ gallery: []
 path: ""
 defaultUsername: ""
 defaultPassword: ""
-releaseNotes: "The Save changes bar in a server's Settings now only appears when you have changed something, and goes away once you save or discard."
+releaseNotes: "Crossplay for Bedrock players outside your home: Geyser now gives Bedrock players your home's public address as well as the Umbrel's local one, and updates it if your public address changes. The crossplay port is used for both TCP and UDP, so forward both on your router. The Save changes bar in Settings now only appears when you have changed something."
 submitter: tacokev
 submission: https://github.com/tacokev/umbrel-blockyard

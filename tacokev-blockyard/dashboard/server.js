@@ -367,7 +367,12 @@ async function ensureContainer(s) {
   const hash = specHash(spec);
   spec.Labels['blockyard.hash'] = hash;
   let info = await inspect(cname(s));
-  if (info && info.Config.Labels && info.Config.Labels['blockyard.hash'] === hash) return info;
+  // Reuse a container only while it is healthy and running. A stopped one, or
+  // one stuck restarting, is rebuilt: a start that failed (for example on a
+  // port clash) can leave a container without a working network, and reusing
+  // it would fail forever. The world lives outside the container.
+  const healthy = info && info.State.Running && !info.State.Restarting;
+  if (healthy && info.Config.Labels && info.Config.Labels['blockyard.hash'] === hash) return info;
   if (info) {
     if (info.State.Running) await docker('POST', `/containers/${cname(s)}/stop?t=60`).catch(() => {});
     await docker('DELETE', `/containers/${cname(s)}?force=true`);
@@ -429,7 +434,17 @@ async function startServer(s) {
   if (mapKind(s) === 'bluemap') await ensureBlueMapConfig(s).catch(e => console.error(`[${s.id}] could not prepare BlueMap:`, e.message));
   if (s.edition === 'java') await ensureServerIcon(s).catch(e => console.error(`[${s.id}] could not set the server icon:`, e.message));
   const info = await ensureContainer(s);
-  if (!info.State.Running) await docker('POST', `/containers/${cname(s)}/start`);
+  if (!info.State.Running) {
+    try { await docker('POST', `/containers/${cname(s)}/start`); } catch (e) {
+      // Don't leave a half-set-up container behind; the next start makes a new one.
+      await docker('DELETE', `/containers/${cname(s)}?force=true`).catch(() => {});
+      if (/port is already allocated|address already in use/i.test(e.message)) {
+        const port = (/:(\d+) failed/.exec(e.message) || [])[1];
+        throw httpErr(409, `${port ? `Port ${port}` : 'A port'} is already in use, probably by another server. Give this server different ports in Settings, or stop the other server first.`);
+      }
+      throw e;
+    }
+  }
   if (crossplay) watchGeyserConfig(s);
 }
 async function stopServer(s) {
